@@ -1,0 +1,1555 @@
+"""Main application window."""
+
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+
+import chess
+import chess.pgn
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QKeySequence
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..config import AppSettings
+from ..engines.base import EngineResult
+from ..engines.llm import LLMCoach
+from ..engines.registry import (
+    engine_name,
+    engine_options,
+    find_option,
+)
+from ..game.analysis import AnalysisService
+from ..game.annotate import (
+    TrackedMove,
+    apply_pgn_annotations,
+    classify_move,
+    pgn_to_text,
+)
+from ..game.controller import GameController
+from ..game.workers import CoachWorker
+from ..i18n import set_language, tr
+from .board_view import BoardView
+from .collapsible import CollapsibleSection
+from .settings_dialog import SettingsDialog
+from .theme import APP_STYLE
+from .widgets import EvalBar
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, settings: AppSettings) -> None:
+        super().__init__()
+        self.settings = settings
+        self._coach_worker: CoachWorker | None = None
+        self._latest_analysis: EngineResult | None = None
+        self._analysis_fen: str | None = None
+        self._analysis_request_fen: str | None = None
+        self._hint_fen: str | None = None
+        self._analysis_debounce = 0
+        self._loading_combos = False
+        self._tracked: list[TrackedMove] = []
+        self._position_evals: dict[str, EngineResult] = {}
+        self._replay_active = False
+        self._replay_ply = 0
+        self._replay_was_paused = False
+        self._syncing_move_table = False
+        self._game_finished = False
+        self._game_over_text = ""
+
+        set_language(settings.language)
+        self.setWindowTitle(tr("app.window_title"))
+        self.resize(1480, 940)
+        self.setMinimumSize(1080, 760)
+        self.setStyleSheet(APP_STYLE)
+
+        self.board = chess.Board()
+        self.board_view = BoardView(board=self.board)
+        self.eval_bar = EvalBar()
+        self.controller = GameController(
+            self.settings, self.board_view, parent=self, board=self.board
+        )
+        self.analysis_service = AnalysisService(
+            self.settings, self.settings.analysis_profile, parent=self
+        )
+        self.hint_service = AnalysisService(
+            self.settings, self.settings.analysis_profile, parent=self
+        )
+
+        self._build_ui()
+        self._build_menu()
+        self._connect_signals()
+        self._refresh_all_combos()
+        self.start_new_game()
+
+    # ------------------------------------------------------------------ UI
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QHBoxLayout(central)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(12)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        root.addWidget(splitter)
+
+        # ------------------------------------------------------------ left
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(10)
+
+        title_row = QHBoxLayout()
+        title = QLabel(tr("app.name"))
+        title.setObjectName("Title")
+        subtitle = QLabel(tr("app.subtitle"))
+        subtitle.setObjectName("Subtitle")
+        title_row.addWidget(title)
+        title_row.addSpacing(12)
+        title_row.addWidget(subtitle)
+        title_row.addStretch(1)
+        left_layout.addLayout(title_row)
+
+        board_row = QHBoxLayout()
+        board_row.setSpacing(8)
+        board_row.addWidget(self.eval_bar)
+        board_row.addWidget(self.board_view, 1)
+        left_layout.addLayout(board_row, 1)
+
+        status_card = QFrame()
+        status_card.setObjectName("Card")
+        status_layout = QHBoxLayout(status_card)
+        status_layout.setContentsMargins(14, 10, 14, 10)
+        status_layout.setSpacing(12)
+        self.turn_label = QLabel(tr("status.turn", side=tr("side.white")))
+        self.turn_label.setStyleSheet("font-size:16px; font-weight:700;")
+        self.thinking_label = QLabel("")
+        self.thinking_label.setStyleSheet("color:#8b93a5;")
+        self.busy_bar = QProgressBar()
+        self.busy_bar.setRange(0, 0)
+        self.busy_bar.setFixedWidth(90)
+        self.busy_bar.setFixedHeight(8)
+        self.busy_bar.setTextVisible(False)
+        self.busy_bar.hide()
+        status_layout.addWidget(self.turn_label)
+        status_layout.addWidget(self.thinking_label, 1)
+        status_layout.addWidget(self.busy_bar)
+        left_layout.addWidget(status_card)
+
+        self.error_label = QLabel("")
+        self.error_label.setWordWrap(True)
+        self.error_label.setStyleSheet("color:#fca5a5;")
+        self.error_label.hide()
+        left_layout.addWidget(self.error_label)
+
+        # ----------------------------------------------------------- right
+        right = QWidget()
+        right.setObjectName("SidePanel")
+        right.setMinimumWidth(470)
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(8)
+
+        # FEN strip, always visible.
+        fen_card = QFrame()
+        fen_card.setObjectName("Card")
+        fen_layout = QHBoxLayout(fen_card)
+        fen_layout.setContentsMargins(12, 8, 12, 8)
+        fen_layout.setSpacing(8)
+        fen_label = QLabel(tr("common.fen"))
+        fen_label.setStyleSheet("font-weight:700; color:#aeb6c7;")
+        self.fen_edit = QLabel()
+        self.fen_edit.setWordWrap(True)
+        self.fen_edit.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+        self.fen_edit.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.fen_edit.setMinimumWidth(0)
+        self.fen_edit.setStyleSheet(
+            "font-family:'JetBrains Mono','DejaVu Sans Mono',monospace;"
+            "font-size:12px; color:#cfd4df;"
+        )
+        self.copy_fen_button = QPushButton(tr("button.copy_fen"))
+        self.copy_fen_button.clicked.connect(self.copy_fen)
+        fen_layout.addWidget(fen_label)
+        fen_layout.addWidget(self.fen_edit, 1)
+        fen_layout.addWidget(self.copy_fen_button)
+        right_layout.addWidget(fen_card)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.side_scroll = scroll
+        content = QWidget()
+        self.side_layout = QVBoxLayout(content)
+        self.side_layout.setContentsMargins(0, 0, 0, 0)
+        self.side_layout.setSpacing(8)
+
+        self.game_section = CollapsibleSection(tr("section.game"), expanded=True)
+        self.analysis_section = CollapsibleSection(
+            tr("section.analysis"), expanded=True
+        )
+        self.coach_section = CollapsibleSection(tr("section.coach"), expanded=False)
+        self.moves_section = CollapsibleSection(tr("section.moves"), expanded=False)
+
+        self._build_game_section(self.game_section)
+        self._build_analysis_section(self.analysis_section)
+        self._build_coach_section(self.coach_section)
+        self._build_moves_section(self.moves_section)
+        for section in (
+            self.game_section,
+            self.analysis_section,
+            self.coach_section,
+            self.moves_section,
+        ):
+            self.side_layout.addWidget(section)
+        self.side_layout.addStretch(1)
+        scroll.setWidget(content)
+        right_layout.addWidget(scroll, 1)
+
+        bottom_row = QHBoxLayout()
+        settings_button = QPushButton(tr("common.settings"))
+        settings_button.clicked.connect(self.open_settings)
+        about_button = QPushButton(tr("menu.about"))
+        about_button.clicked.connect(self.show_about)
+        bottom_row.addWidget(settings_button, 1)
+        bottom_row.addWidget(about_button)
+        right_layout.addLayout(bottom_row)
+
+        splitter.addWidget(left)
+        splitter.addWidget(right)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([960, 500])
+
+        self.statusBar().showMessage(tr("app.ready"))
+        self.engine_status = QLabel("")
+        self.engine_status.setStyleSheet("color:#8b93a5; padding-right:10px;")
+        self.statusBar().addPermanentWidget(self.engine_status)
+
+    @staticmethod
+    def _make_combo() -> QComboBox:
+        combo = QComboBox()
+        combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        combo.setMinimumContentsLength(9)
+        combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        combo.setMinimumWidth(118)
+        return combo
+
+    def _build_game_section(self, section: CollapsibleSection) -> None:
+        row1 = QHBoxLayout()
+        row1.addWidget(QLabel(tr("label.white")))
+        self.white_combo = self._make_combo()
+        row1.addWidget(self.white_combo, 1)
+        row1.addSpacing(8)
+        row1.addWidget(QLabel(tr("label.black")))
+        self.black_combo = self._make_combo()
+        row1.addWidget(self.black_combo, 1)
+        section.body.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel(tr("label.time_per_move")))
+        self.time_spin = QDoubleSpinBox()
+        self.time_spin.setRange(0.05, 30.0)
+        self.time_spin.setSingleStep(0.1)
+        self.time_spin.setDecimals(2)
+        self.time_spin.setSuffix(f" {tr('common.seconds')}")
+        self.time_spin.setValue(self.settings.time_limit)
+        row2.addWidget(self.time_spin)
+        row2.addStretch(1)
+        self.start_button = QPushButton(tr("button.start_game"))
+        self.start_button.setObjectName("Primary")
+        self.start_button.clicked.connect(self.start_new_game)
+        row2.addWidget(self.start_button)
+        section.body.addLayout(row2)
+
+        buttons = QHBoxLayout()
+        self.flip_button = QPushButton(tr("button.flip_board"))
+        self.flip_button.clicked.connect(self.flip_board)
+        self.undo_button = QPushButton(tr("button.undo"))
+        self.undo_button.clicked.connect(self._undo_game)
+        self.hint_button = QPushButton(tr("button.hint"))
+        self.hint_button.clicked.connect(self.request_hint)
+        self.pause_button = QPushButton(tr("button.pause_engines"))
+        self.pause_button.clicked.connect(self._toggle_pause)
+        for button in (
+            self.flip_button,
+            self.undo_button,
+            self.hint_button,
+            self.pause_button,
+        ):
+            buttons.addWidget(button)
+        section.body.addLayout(buttons)
+
+        self.engine_note = QLabel("")
+        self.engine_note.setWordWrap(True)
+        self.engine_note.setStyleSheet("color:#8b93a5;")
+        section.body.addWidget(self.engine_note)
+
+        self.white_combo.currentIndexChanged.connect(self._on_game_engine_changed)
+        self.black_combo.currentIndexChanged.connect(self._on_game_engine_changed)
+
+    def _build_analysis_section(self, section: CollapsibleSection) -> None:
+        top = QHBoxLayout()
+        top.addWidget(QLabel(tr("label.analysis_engine")))
+        self.analysis_combo = self._make_combo()
+        top.addWidget(self.analysis_combo, 1)
+        section.body.addLayout(top)
+
+        controls = QHBoxLayout()
+        self.auto_analyse = QCheckBox(tr("label.live_analysis"))
+        self.auto_analyse.setChecked(self.settings.auto_analyse)
+        self.auto_analyse.toggled.connect(self._on_auto_analyse_toggled)
+        self.show_annotations = QCheckBox(tr("label.show_annotations"))
+        self.show_annotations.setToolTip(tr("tooltip.show_annotations"))
+        self.show_annotations.setChecked(self.settings.show_annotations)
+        self.show_annotations.toggled.connect(self._on_show_annotations_toggled)
+        self.analysis_button = QPushButton(tr("button.analyze_now"))
+        self.analysis_button.clicked.connect(self.request_analysis)
+        controls.addWidget(self.auto_analyse)
+        controls.addWidget(self.show_annotations)
+        controls.addStretch(1)
+        controls.addWidget(self.analysis_button)
+        section.body.addLayout(controls)
+
+        eval_row = QHBoxLayout()
+        self.eval_label = QLabel("—")
+        self.eval_label.setObjectName("EvalLabel")
+        self.eval_label.setStyleSheet("font-size:26px;")
+        self.depth_label = QLabel("")
+        self.depth_label.setStyleSheet("color:#8b93a5;")
+        self.analysis_busy = QProgressBar()
+        self.analysis_busy.setRange(0, 0)
+        self.analysis_busy.setFixedWidth(70)
+        self.analysis_busy.setFixedHeight(7)
+        self.analysis_busy.setTextVisible(False)
+        self.analysis_busy.hide()
+        eval_row.addWidget(self.eval_label)
+        eval_row.addSpacing(12)
+        eval_row.addWidget(self.depth_label)
+        eval_row.addStretch(1)
+        eval_row.addWidget(self.analysis_busy)
+        section.body.addLayout(eval_row)
+
+        self.pv_view = QTextBrowser()
+        self.pv_view.setMinimumHeight(72)
+        self.pv_view.setMaximumHeight(110)
+        self.pv_view.setPlaceholderText(tr("common.pv"))
+        section.body.addWidget(self.pv_view)
+
+        self.annotation_label = QLabel("")
+        self.annotation_label.setWordWrap(True)
+        self.annotation_label.setStyleSheet("color:#8b93a5; font-weight:700;")
+        self.annotation_label.setVisible(self.settings.show_annotations)
+        section.body.addWidget(self.annotation_label)
+
+        self.annotation_legend = QLabel(tr("annotation.legend"))
+        self.annotation_legend.setWordWrap(True)
+        self.annotation_legend.setStyleSheet("color:#6f7788; font-size:12px;")
+        self.annotation_legend.setVisible(self.settings.show_annotations)
+        section.body.addWidget(self.annotation_legend)
+
+        self.analysis_status = QLabel(tr("status.waiting_analysis"))
+        self.analysis_status.setWordWrap(True)
+        self.analysis_status.setStyleSheet("color:#8b93a5;")
+        section.body.addWidget(self.analysis_status)
+
+        self.analysis_combo.currentIndexChanged.connect(
+            self._on_analysis_profile_changed
+        )
+
+    def _build_coach_section(self, section: CollapsibleSection) -> None:
+        top = QHBoxLayout()
+        top.addWidget(QLabel(tr("label.coach_model")))
+        self.coach_combo = self._make_combo()
+        top.addWidget(self.coach_combo, 1)
+        section.body.addLayout(top)
+
+        buttons = QHBoxLayout()
+        explain = QPushButton(tr("button.explain_position"))
+        explain.clicked.connect(lambda: self.ask_coach(""))
+        last = QPushButton(tr("button.explain_last_move"))
+        last.clicked.connect(self.explain_last_move)
+        buttons.addWidget(explain)
+        buttons.addWidget(last)
+        section.body.addLayout(buttons)
+
+        self.coach_view = QTextBrowser()
+        self.coach_view.setMinimumHeight(130)
+        self.coach_view.setPlaceholderText(tr("section.coach"))
+        section.body.addWidget(self.coach_view)
+        self.coach_status = QLabel("")
+        self.coach_status.setWordWrap(True)
+        self.coach_status.setStyleSheet("color:#8b93a5;")
+        section.body.addWidget(self.coach_status)
+        self.coach_combo.currentIndexChanged.connect(self._on_coach_profile_changed)
+
+    def _build_moves_section(self, section: CollapsibleSection) -> None:
+        replay_row = QHBoxLayout()
+        self.replay_first = QPushButton("⏮")
+        self.replay_first.setFixedWidth(34)
+        self.replay_first.setToolTip(tr("tooltip.replay_first"))
+        self.replay_first.clicked.connect(self._replay_first)
+        self.replay_prev = QPushButton("◀")
+        self.replay_prev.setFixedWidth(34)
+        self.replay_prev.setToolTip(tr("tooltip.replay_prev"))
+        self.replay_prev.clicked.connect(self._replay_prev)
+        self.replay_next = QPushButton("▶")
+        self.replay_next.setFixedWidth(34)
+        self.replay_next.setToolTip(tr("tooltip.replay_next"))
+        self.replay_next.clicked.connect(self._replay_next)
+        self.replay_last = QPushButton("⏭")
+        self.replay_last.setFixedWidth(34)
+        self.replay_last.setToolTip(tr("tooltip.replay_last"))
+        self.replay_last.clicked.connect(self._replay_last)
+        self.replay_label = QLabel(tr("label.replay_idle", total=0))
+        self.replay_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.replay_label.setStyleSheet("color:#8b93a5;")
+        self.replay_exit = QPushButton(tr("button.replay_exit"))
+        self.replay_exit.clicked.connect(self._exit_replay)
+        replay_row.addWidget(self.replay_first)
+        replay_row.addWidget(self.replay_prev)
+        replay_row.addWidget(self.replay_label, 1)
+        replay_row.addWidget(self.replay_next)
+        replay_row.addWidget(self.replay_last)
+        replay_row.addWidget(self.replay_exit)
+        section.body.addLayout(replay_row)
+
+        self.move_table = QTableWidget(0, 3)
+        self.move_table.setMinimumHeight(160)
+        self.move_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self.move_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectItems
+        )
+        self.move_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.move_table.setShowGrid(False)
+        self.move_table.setWordWrap(False)
+        self.move_table.verticalHeader().setVisible(False)
+        self.move_table.verticalHeader().setDefaultSectionSize(26)
+        header = self.move_table.horizontalHeader()
+        header.setVisible(False)
+        header.setHighlightSections(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.move_table.cellClicked.connect(self._on_move_cell_clicked)
+        section.body.addWidget(self.move_table)
+
+        row = QHBoxLayout()
+        copy_pgn = QPushButton(tr("button.copy_pgn"))
+        copy_pgn.clicked.connect(self.copy_pgn)
+        save_pgn = QPushButton(tr("button.save_pgn"))
+        save_pgn.clicked.connect(self.save_pgn)
+        self.resign_button = QPushButton(tr("button.resign"))
+        self.resign_button.setObjectName("Danger")
+        self.resign_button.clicked.connect(self.resign)
+        row.addWidget(copy_pgn)
+        row.addWidget(save_pgn)
+        row.addStretch(1)
+        row.addWidget(self.resign_button)
+        section.body.addLayout(row)
+
+    def _build_menu(self) -> None:
+        file_menu = self.menuBar().addMenu(tr("menu.file"))
+        new_game = QAction(tr("menu.new_game"), self)
+        new_game.setShortcut(QKeySequence.StandardKey.New)
+        new_game.triggered.connect(self.start_new_game)
+        file_menu.addAction(new_game)
+        save = QAction(tr("menu.save_pgn"), self)
+        save.triggered.connect(self.save_pgn)
+        file_menu.addAction(save)
+        settings_action = QAction(tr("common.settings"), self)
+        settings_action.triggered.connect(self.open_settings)
+        file_menu.addAction(settings_action)
+        file_menu.addSeparator()
+        quit_action = QAction(tr("menu.quit"), self)
+        quit_action.setShortcut(QKeySequence.StandardKey.Quit)
+        quit_action.triggered.connect(self.close)
+        file_menu.addAction(quit_action)
+
+        game_menu = self.menuBar().addMenu(tr("menu.game"))
+        flip = QAction(tr("menu.flip"), self)
+        flip.setShortcut("Ctrl+F")
+        flip.triggered.connect(self.flip_board)
+        game_menu.addAction(flip)
+        undo = QAction(tr("menu.undo"), self)
+        undo.setShortcut(QKeySequence.StandardKey.Undo)
+        undo.triggered.connect(self._undo_game)
+        game_menu.addAction(undo)
+        hint = QAction(tr("menu.hint"), self)
+        hint.setShortcut("Ctrl+H")
+        hint.triggered.connect(self.request_hint)
+        game_menu.addAction(hint)
+        pause = QAction(tr("menu.pause"), self)
+        pause.triggered.connect(self._toggle_pause)
+        game_menu.addAction(pause)
+
+        help_menu = self.menuBar().addMenu(tr("menu.help"))
+        about = QAction(tr("menu.about"), self)
+        about.triggered.connect(self.show_about)
+        help_menu.addAction(about)
+
+    # ----------------------------------------------------------- connections
+    def _connect_signals(self) -> None:
+        self.controller.position_changed.connect(self._on_position_changed)
+        self.controller.move_made.connect(self._on_move_made)
+        self.controller.game_over.connect(self._on_game_over)
+        self.controller.thinking_changed.connect(self._on_thinking_changed)
+        self.controller.error.connect(self._on_error)
+        self.controller.paused_changed.connect(self._on_paused_changed)
+
+        self.analysis_service.result_ready.connect(self._on_analysis_result)
+        self.analysis_service.evaluation_ready.connect(self._on_evaluation)
+        self.analysis_service.failed.connect(self._on_analysis_failed)
+        self.analysis_service.busy_changed.connect(self._on_analysis_busy)
+        self.hint_service.result_ready.connect(self._on_hint_result)
+        self.hint_service.failed.connect(self._on_hint_failed)
+
+    # --------------------------------------------------------------- combos
+    def _refresh_all_combos(self) -> None:
+        self._refresh_game_combos()
+        self._refresh_analysis_profiles()
+        self._refresh_coach_profiles()
+
+    def _refresh_game_combos(self) -> None:
+        self._loading_combos = True
+        try:
+            options = engine_options(self.settings)
+            for combo, wanted in (
+                (self.white_combo, self.settings.white_engine),
+                (self.black_combo, self.settings.black_engine),
+            ):
+                current = combo.currentData() or wanted
+                combo.clear()
+                for option in options:
+                    combo.addItem(option.name, option.id)
+                index = combo.findData(current)
+                if index < 0:
+                    index = combo.findData(wanted)
+                if index < 0 and options:
+                    index = 0
+                if index >= 0:
+                    combo.setCurrentIndex(index)
+        finally:
+            self._loading_combos = False
+
+    def _refresh_analysis_profiles(self) -> None:
+        self._loading_combos = True
+        try:
+            self.analysis_combo.clear()
+            for profile in self.settings.uci_profiles:
+                self.analysis_combo.addItem(profile.name, profile.id)
+            index = self.analysis_combo.findData(self.settings.analysis_profile)
+            if index < 0:
+                index = 0
+            if index >= 0:
+                self.analysis_combo.setCurrentIndex(index)
+        finally:
+            self._loading_combos = False
+
+    def _refresh_coach_profiles(self) -> None:
+        self._loading_combos = True
+        try:
+            self.coach_combo.clear()
+            for profile in self.settings.llm_profiles:
+                self.coach_combo.addItem(profile.name, profile.id)
+            index = self.coach_combo.findData(self.settings.coach_profile)
+            if index < 0:
+                index = 0
+            if index >= 0:
+                self.coach_combo.setCurrentIndex(index)
+        finally:
+            self._loading_combos = False
+
+    # ----------------------------------------------------------- game flow
+    def start_new_game(self) -> None:
+        if self._replay_active:
+            self._exit_replay(resume=False, refresh=False)
+        white = self.white_combo.currentData() or "human"
+        black = self.black_combo.currentData() or "human"
+        if find_option(self.settings, white) is None:
+            white = "human"
+        if find_option(self.settings, black) is None:
+            black = "human"
+        self.settings.white_engine = white
+        self.settings.black_engine = black
+        self.settings.time_limit = self.time_spin.value()
+        self.settings.auto_analyse = self.auto_analyse.isChecked()
+        self.settings.save()
+
+        self._latest_analysis = None
+        self._analysis_fen = None
+        self._analysis_request_fen = None
+        self._hint_fen = None
+        self._tracked = []
+        self._position_evals = {}
+        self._game_finished = False
+        self._game_over_text = ""
+        self.board_view.clear_hint()
+        self.eval_bar.clear()
+        self.eval_label.setText("—")
+        self.depth_label.setText("")
+        self.annotation_label.setText("")
+        self.pv_view.clear()
+        self.coach_view.clear()
+        self.coach_status.setText("")
+        self.analysis_status.setText(tr("status.waiting_analysis"))
+        self.error_label.hide()
+
+        self.controller.new_game(white, black)
+        self.eval_bar.set_flipped(self.board_view.flipped)
+        self._update_board_outcome_badge(self.board)
+        self._update_engine_note()
+        self.statusBar().showMessage(
+            tr(
+                "status.new_game",
+                white=engine_name(self.settings, white),
+                black=engine_name(self.settings, black),
+            ),
+            5000,
+        )
+        self._schedule_live_analysis(delay=120)
+
+    def flip_board(self) -> None:
+        flipped = not self.board_view.flipped
+        self.board_view.set_flipped(flipped)
+        self.eval_bar.set_flipped(flipped)
+
+    def _toggle_pause(self) -> None:
+        if self._replay_active:
+            return
+        if self.controller.paused:
+            self.controller.resume_engines()
+        else:
+            self.controller.stop_engines()
+
+    def _undo_game(self) -> None:
+        if self._replay_active:
+            self._exit_replay()
+        self.controller.undo()
+
+    # --------------------------------------------------------------- replay
+    def _set_game_controls_enabled(self, enabled: bool) -> None:
+        for widget in (
+            self.start_button,
+            self.undo_button,
+            self.hint_button,
+            self.pause_button,
+            self.resign_button,
+            self.auto_analyse,
+            self.analysis_button,
+            self.analysis_combo,
+        ):
+            widget.setEnabled(enabled)
+        if enabled:
+            finished = self._game_finished or self.board.is_game_over()
+            self.undo_button.setEnabled(bool(self.board.move_stack))
+            self.hint_button.setEnabled(not finished)
+            self.pause_button.setEnabled(not finished)
+
+    def _board_at_ply(self, ply: int) -> chess.Board:
+        replay = self.board.root().copy(stack=False)
+        for move in self.board.move_stack[:ply]:
+            replay.push(move)
+        return replay
+
+    def _enter_replay(self, ply: int | None = None) -> None:
+        total = len(self.board.move_stack)
+        if total == 0:
+            return
+        target = total if ply is None else max(0, min(ply, total))
+        if not self._replay_active:
+            self._replay_was_paused = self.controller.paused
+            self.controller.stop_engines()
+            self._replay_active = True
+            self.board_view.clear_hint()
+            self._set_game_controls_enabled(False)
+        self._show_replay_ply(target)
+
+    def _show_replay_ply(self, ply: int) -> None:
+        total = len(self.board.move_stack)
+        self._replay_ply = max(0, min(ply, total))
+        board = self._board_at_ply(self._replay_ply)
+        self.board_view.set_board(board)
+        self.board_view.set_input_enabled(False)
+
+        if self._replay_ply > 0 and self._replay_ply <= len(self._tracked):
+            tracked = self._tracked[self._replay_ply - 1]
+            self.board_view.set_replay_overlay(tracked.move, tracked.capture_square)
+            self._set_annotation_label(tracked)
+            self._show_replay_status(tracked)
+        else:
+            self.board_view.clear_replay_overlay()
+            self._set_annotation_label(None)
+            self.statusBar().showMessage(tr("status.replay_start"), 0)
+
+        self.fen_edit.setText(board.fen())
+        self.fen_edit.setToolTip(board.fen())
+        self.turn_label.setText(tr("status.replay_mode"))
+        self.thinking_label.setText("")
+        self.busy_bar.hide()
+        self._update_board_outcome_badge(board)
+        self._clear_analysis_for_replay()
+        self.replay_label.setText(
+            tr("label.replay", ply=self._replay_ply, total=total)
+        )
+        self._sync_move_selection(self._replay_ply)
+        self._update_replay_controls()
+
+    def _show_replay_status(self, tracked: TrackedMove) -> None:
+        ply = self._replay_ply
+        number = (ply + 1) // 2
+        dots = "." if ply % 2 == 1 else "..."
+        move_text = f"{number}{dots} {tracked.san}"
+        if tracked.captured is not None:
+            color = (
+                tr("piece.color.white")
+                if tracked.captured.color == chess.WHITE
+                else tr("piece.color.black")
+            )
+            self.statusBar().showMessage(
+                tr(
+                    "status.replay_capture",
+                    move=move_text,
+                    color=color,
+                    piece=self._piece_label(tracked.captured),
+                ),
+                0,
+            )
+        else:
+            self.statusBar().showMessage(
+                tr("status.replay_move", move=move_text), 0
+            )
+
+    @staticmethod
+    def _piece_label(piece: chess.Piece) -> str:
+        return tr(
+            {
+                chess.PAWN: "piece.pawn",
+                chess.KNIGHT: "piece.knight",
+                chess.BISHOP: "piece.bishop",
+                chess.ROOK: "piece.rook",
+                chess.QUEEN: "piece.queen",
+                chess.KING: "piece.king",
+            }.get(piece.piece_type, "piece.pawn")
+        )
+
+    def _clear_analysis_for_replay(self) -> None:
+        self.eval_bar.clear()
+        self.eval_label.setText("—")
+        self.depth_label.setText("")
+        self.pv_view.clear()
+        self.analysis_busy.hide()
+        self.analysis_status.setText(tr("status.replay_mode"))
+        self.analysis_status.setStyleSheet("color:#8b93a5;")
+
+    def _update_board_outcome_badge(self, board: chess.Board) -> None:
+        outcome = board.outcome()
+        if outcome is None:
+            self.board_view.set_outcome_badge(None)
+        elif outcome.winner is not None:
+            # ``#`` sits on the top-right corner of the mated king.
+            king = board.king(board.turn)
+            self.board_view.set_outcome_badge("#", [] if king is None else king)
+        else:
+            # A draw marks both kings.
+            kings = [
+                square
+                for square in (board.king(chess.WHITE), board.king(chess.BLACK))
+                if square is not None
+            ]
+            self.board_view.set_outcome_badge("=", kings)
+
+    def _sync_move_selection(self, ply: int) -> None:
+        self._syncing_move_table = True
+        try:
+            if ply <= 0 or self.move_table.rowCount() == 0:
+                self.move_table.clearSelection()
+                self.move_table.setCurrentCell(-1, -1)
+                return
+            row = (ply - 1) // 2
+            column = 1 if ply % 2 == 1 else 2
+            item = self.move_table.item(row, column)
+            if item is None:
+                return
+            self.move_table.setCurrentCell(row, column)
+            self.move_table.scrollToItem(
+                item, QAbstractItemView.ScrollHint.EnsureVisible
+            )
+        finally:
+            self._syncing_move_table = False
+
+    def _on_move_cell_clicked(self, row: int, column: int) -> None:
+        if self._syncing_move_table or row < 0 or column <= 0:
+            return
+        if self.move_table.item(row, column) is None:
+            return
+        total = len(self.board.move_stack)
+        # Column 1 is White's move, column 2 is Black's move.
+        ply = min(row * 2 + column, total)
+        if ply <= 0:
+            return
+        if self._replay_active and self._replay_ply == ply:
+            return
+        self._enter_replay(ply)
+
+    def _replay_first(self) -> None:
+        self._enter_replay(0)
+
+    def _replay_prev(self) -> None:
+        start = self._replay_ply if self._replay_active else len(self.board.move_stack)
+        self._enter_replay(start - 1)
+
+    def _replay_next(self) -> None:
+        start = self._replay_ply if self._replay_active else len(self.board.move_stack)
+        self._enter_replay(start + 1)
+
+    def _replay_last(self) -> None:
+        self._enter_replay(len(self.board.move_stack))
+
+    def _update_replay_controls(self) -> None:
+        total = len(self.board.move_stack)
+        active = self._replay_active
+        at_start = active and self._replay_ply <= 0
+        at_end = active and self._replay_ply >= total
+        self.replay_first.setEnabled(total > 0 and not at_start)
+        self.replay_prev.setEnabled(total > 0 and not at_start)
+        self.replay_next.setEnabled(total > 0 and not at_end)
+        self.replay_last.setEnabled(total > 0 and not at_end)
+        self.replay_exit.setEnabled(active)
+        if active:
+            self.replay_label.setText(
+                tr("label.replay", ply=self._replay_ply, total=total)
+            )
+        else:
+            self.replay_label.setText(tr("label.replay_idle", total=total))
+
+    def _exit_replay(self, *, resume: bool = True, refresh: bool = True) -> None:
+        if not self._replay_active:
+            return
+        self._replay_active = False
+        self._replay_ply = 0
+        self.board_view.clear_replay_overlay()
+        self.board_view.set_board(self.board)
+        self._set_game_controls_enabled(True)
+        self._update_board_outcome_badge(self.board)
+        if resume:
+            if self._game_finished or self.board.is_game_over():
+                self.board_view.set_input_enabled(False)
+                self.pause_button.setEnabled(False)
+            else:
+                if self._replay_was_paused:
+                    self.board_view.set_input_enabled(True)
+                else:
+                    # Re-enable the human side immediately; the engine side is
+                    # locked again by the controller's next scheduled move.
+                    if self.controller.players.get(self.board.turn) == "human":
+                        self.board_view.set_input_enabled(True)
+                    self.controller.resume_engines()
+            self._on_paused_changed(self.controller.paused)
+        if refresh:
+            self._on_position_changed(preserve_finished=True)
+            self.statusBar().showMessage(tr("status.replay_exit"), 4000)
+        self._replay_was_paused = False
+
+    def _on_game_engine_changed(self, _index: int) -> None:
+        if self._loading_combos:
+            return
+        white = self.white_combo.currentData()
+        black = self.black_combo.currentData()
+        if white:
+            self.settings.white_engine = white
+        if black:
+            self.settings.black_engine = black
+        self.settings.save()
+        self._update_engine_note()
+
+    def _on_paused_changed(self, paused: bool) -> None:
+        self.pause_button.setText(
+            tr("button.resume_engines") if paused else tr("button.pause_engines")
+        )
+        if paused:
+            self.thinking_label.setText(tr("status.paused"))
+        else:
+            self.thinking_label.setText("")
+
+    # --------------------------------------------------------------- actions
+    def request_analysis(self) -> None:
+        if self._replay_active or self.board.is_game_over():
+            return
+        profile = self.settings.uci_profile(self.analysis_combo.currentData())
+        if profile is None:
+            self.analysis_status.setText(tr("status.engine_missing"))
+            return
+        if not profile.resolved_path():
+            self.analysis_status.setText(tr("status.engine_missing"))
+            self.analysis_status.setStyleSheet("color:#fca5a5;")
+            return
+        self._analysis_request_fen = self.board.fen()
+        self.analysis_status.setText(tr("status.analyzing"))
+        self.analysis_status.setStyleSheet("color:#8b93a5;")
+        self.analysis_service.request(self.board)
+
+    def _schedule_live_analysis(self, delay: int = 250) -> None:
+        if (
+            self._replay_active
+            or not self.auto_analyse.isChecked()
+            or self.board.is_game_over()
+        ):
+            return
+        self._analysis_debounce += 1
+        token = self._analysis_debounce
+
+        def fire() -> None:
+            if token != self._analysis_debounce:
+                return
+            if not self.auto_analyse.isChecked():
+                return
+            self.request_analysis()
+
+        QTimer.singleShot(delay, fire)
+
+    def request_hint(self) -> None:
+        if self._replay_active or self.board.is_game_over():
+            return
+        profile = self.settings.uci_profile(self.hint_service.profile_id)
+        if profile is None or not profile.resolved_path():
+            self._on_error(tr("status.engine_missing"))
+            return
+        self.hint_button.setEnabled(False)
+        self.hint_button.setText(tr("status.hint_button_busy"))
+        self._hint_fen = self.board.fen()
+        self.hint_service.request(
+            self.board, time_limit=max(0.6, self.settings.time_limit)
+        )
+
+    def _on_hint_result(self, result: object) -> None:
+        self.hint_button.setEnabled(True)
+        self.hint_button.setText(tr("button.hint"))
+        if not isinstance(result, EngineResult) or result.move is None:
+            return
+        if self._hint_fen != self.board.fen():
+            return
+        self.board_view.set_hint(result.move)
+        try:
+            san = self.board.san(result.move)
+        except (ValueError, AssertionError):
+            san = result.move.uci()
+        self.statusBar().showMessage(
+            tr("status.hint", san=san, score=result.score_text()), 8000
+        )
+
+    def _on_hint_failed(self, message: str) -> None:
+        self.hint_button.setEnabled(True)
+        self.hint_button.setText(tr("button.hint"))
+        self._on_error(message)
+
+    def copy_fen(self) -> None:
+        QApplication.clipboard().setText(self.fen_edit.text() or self.board.fen())
+        self.statusBar().showMessage(tr("status.fen_copied"), 2500)
+
+    def _pgn_text(self) -> str:
+        self._sync_move_tracking()
+        game = chess.pgn.Game.from_board(self.board)
+        game.headers["Event"] = "Chess Studio"
+        game.headers["Date"] = dt.date.today().strftime("%Y.%m.%d")
+        game.headers["White"] = self._player_label(chess.WHITE)
+        game.headers["Black"] = self._player_label(chess.BLACK)
+        result = self.board.outcome()
+        if result is None:
+            game.headers["Result"] = "*"
+        elif result.winner == chess.WHITE:
+            game.headers["Result"] = "1-0"
+        elif result.winner == chess.BLACK:
+            game.headers["Result"] = "0-1"
+        else:
+            game.headers["Result"] = "1/2-1/2"
+        apply_pgn_annotations(
+            game, [item.annotation for item in self._tracked]
+        )
+        return pgn_to_text(game)
+
+    def copy_pgn(self) -> None:
+        QApplication.clipboard().setText(self._pgn_text())
+        self.statusBar().showMessage(tr("common.copied"), 2500)
+
+    def save_pgn(self) -> None:
+        default = str(
+            Path.home() / f"chess-studio-{dt.datetime.now():%Y%m%d-%H%M}.pgn"
+        )
+        filename, _ = QFileDialog.getSaveFileName(
+            self, tr("button.save_pgn"), default, "PGN (*.pgn)"
+        )
+        if not filename:
+            return
+        try:
+            Path(filename).write_text(self._pgn_text() + "\n", encoding="utf-8")
+        except OSError as exc:
+            self._on_error(f"{tr('error.save_failed')}: {exc}")
+            return
+        self.statusBar().showMessage(f"{tr('common.saved')}: {filename}", 5000)
+
+    def resign(self) -> None:
+        if self._replay_active:
+            return
+        human_sides = [
+            color for color, eid in self.controller.players.items() if eid == "human"
+        ]
+        color = human_sides[0] if len(human_sides) == 1 else self.board.turn
+        side = tr("side.white") if color == chess.WHITE else tr("side.black")
+        box = QMessageBox(self)
+        box.setWindowTitle(tr("game_over.resign_title"))
+        box.setText(tr("game_over.resign_confirm", side=side))
+        yes = box.addButton(tr("common.yes"), QMessageBox.ButtonRole.AcceptRole)
+        no = box.addButton(tr("common.no"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(no)
+        box.exec()
+        if box.clickedButton() is yes:
+            self.controller.resign(color)
+
+    # -------------------------------------------------------------- callbacks
+    def _on_position_changed(self, preserve_finished: bool = False) -> None:
+        if self._replay_active:
+            return
+        board = self.board
+        self._sync_move_tracking()
+        if not preserve_finished:
+            self._game_finished = board.is_game_over()
+            if not self._game_finished:
+                self._game_over_text = ""
+        side = tr("side.white") if board.turn == chess.WHITE else tr("side.black")
+        eid = self.controller.players.get(board.turn, "human")
+        parts = [tr("status.turn", side=side)]
+        if eid == "human":
+            parts.append(tr("status.your_turn"))
+        else:
+            parts.append(engine_name(self.settings, eid))
+        if board.is_check():
+            parts.append(tr("status.check"))
+        self.turn_label.setText(" · ".join(parts))
+        finished = self._game_finished or board.is_game_over()
+        self.undo_button.setEnabled(bool(board.move_stack))
+        self.hint_button.setEnabled(not finished)
+        self.pause_button.setEnabled(not finished)
+        self.fen_edit.setText(board.fen())
+        self.fen_edit.setToolTip(board.fen())
+        self.engine_status.setText("")
+        self._refresh_move_table()
+        self._update_annotation_label()
+
+        self._latest_analysis = None
+        self._analysis_fen = None
+        self._analysis_request_fen = None
+        self.eval_bar.clear()
+        self.eval_label.setText("—")
+        self.depth_label.setText("")
+        self.pv_view.clear()
+        if board.is_game_over():
+            self.analysis_status.setText(tr("status.analysis_disabled"))
+        elif self.auto_analyse.isChecked():
+            self.analysis_status.setText(tr("status.waiting_analysis"))
+            self._schedule_live_analysis()
+        else:
+            self.analysis_status.setText(tr("status.analysis_disabled"))
+        self._update_engine_note()
+        self._update_board_outcome_badge(board)
+        if self._game_finished and self._game_over_text:
+            self.turn_label.setText(self._game_over_text)
+
+    def _on_move_made(self, move: chess.Move, interactive: bool) -> None:
+        if self._replay_active:
+            return
+        self._sync_move_tracking()
+        self._refresh_move_table()
+        self._update_annotation_label()
+        self.board_view.clear_hint()
+        self._schedule_live_analysis(delay=280)
+
+    def _on_game_over(self, text: str) -> None:
+        self._game_finished = True
+        self._game_over_text = text
+        self._update_board_outcome_badge(self.board)
+        self.hint_button.setEnabled(False)
+        self.pause_button.setEnabled(False)
+        self.turn_label.setText(text)
+        self.thinking_label.setText("")
+        self.busy_bar.hide()
+        self.statusBar().showMessage(tr("status.game_over", text=text), 10000)
+        self.analysis_status.setText(tr("status.analysis_disabled"))
+
+    def _on_thinking_changed(self, active: bool, text: str) -> None:
+        self.thinking_label.setText(text)
+        self.busy_bar.setVisible(active)
+        if active:
+            self.pause_button.setText(tr("button.pause_engines"))
+        self._update_engine_note()
+
+    def _on_error(self, message: str) -> None:
+        self.error_label.setText(message)
+        self.error_label.show()
+        self.statusBar().showMessage(message.splitlines()[0][:140], 8000)
+
+    def _on_auto_analyse_toggled(self, checked: bool) -> None:
+        self.settings.auto_analyse = checked
+        self.settings.save()
+        if checked and not self._replay_active:
+            self.request_analysis()
+        elif not checked:
+            self.analysis_status.setText(tr("status.analysis_disabled"))
+
+    def _on_show_annotations_toggled(self, checked: bool) -> None:
+        self.settings.show_annotations = checked
+        self.settings.save()
+        self.annotation_label.setVisible(checked)
+        self.annotation_legend.setVisible(checked)
+        self._refresh_move_table()
+        if self._replay_active and 0 < self._replay_ply <= len(self._tracked):
+            self._set_annotation_label(self._tracked[self._replay_ply - 1])
+        else:
+            self._update_annotation_label()
+
+    def _on_analysis_profile_changed(self, _index: int) -> None:
+        if self._loading_combos:
+            return
+        profile_id = self.analysis_combo.currentData()
+        if not profile_id:
+            return
+        self.settings.analysis_profile = profile_id
+        self.settings.save()
+        self.analysis_service.set_profile(profile_id)
+        self.hint_service.set_profile(profile_id)
+        self._analysis_request_fen = None
+        if not self._replay_active:
+            self.request_analysis()
+
+    def _on_coach_profile_changed(self, _index: int) -> None:
+        if self._loading_combos:
+            return
+        profile_id = self.coach_combo.currentData()
+        if profile_id:
+            self.settings.coach_profile = profile_id
+            self.settings.save()
+
+    # -------------------------------------------------------------- analysis
+    def _on_evaluation(self, result: object) -> None:
+        """Remember every analysis so moves can be annotated retrospectively."""
+        if not isinstance(result, EngineResult) or not result.fen:
+            return
+        self._position_evals[result.fen] = result
+        self._annotate_available_moves()
+
+    def _annotate_available_moves(self) -> None:
+        changed = False
+        for tracked in self._tracked:
+            if tracked.annotation is not None:
+                continue
+            before = self._position_evals.get(tracked.before_fen)
+            after = self._position_evals.get(tracked.after_fen)
+            if before is None or after is None:
+                continue
+            annotation = classify_move(
+                before,
+                after,
+                tracked.mover,
+                played=tracked.move,
+                best=before.move,
+            )
+            if annotation is not None:
+                tracked.annotation = annotation
+                changed = True
+        if changed:
+            self._refresh_move_table()
+            if self._replay_active and 0 < self._replay_ply <= len(self._tracked):
+                self._set_annotation_label(self._tracked[self._replay_ply - 1])
+            elif not self._replay_active:
+                self._update_annotation_label()
+
+    def _sync_move_tracking(self) -> None:
+        """Align the annotation list with the board's move stack."""
+        previous = {
+            (item.before_fen, item.after_fen, item.move.uci()): item.annotation
+            for item in self._tracked
+            if item.annotation is not None
+        }
+        replay = self.board.root().copy(stack=False)
+        tracked: list[TrackedMove] = []
+        for move in self.board.move_stack:
+            before_fen = replay.fen()
+            mover = replay.turn
+            try:
+                san = replay.san(move)
+            except (ValueError, AssertionError):
+                san = move.uci()
+
+            captured = replay.piece_at(move.to_square)
+            capture_square = move.to_square if captured is not None else None
+            if replay.is_en_passant(move):
+                capture_square = (
+                    move.to_square - 8 if mover == chess.WHITE else move.to_square + 8
+                )
+                captured = replay.piece_at(capture_square)
+
+            replay.push(move)
+            after_fen = replay.fen()
+            outcome = replay.outcome()
+            if outcome is None:
+                outcome_symbol = ""
+            elif outcome.termination == chess.Termination.CHECKMATE:
+                outcome_symbol = "#"
+            elif outcome.winner is None:
+                outcome_symbol = "="
+            else:
+                outcome_symbol = ""
+
+            tracked.append(
+                TrackedMove(
+                    before_fen=before_fen,
+                    after_fen=after_fen,
+                    move=move,
+                    mover=mover,
+                    annotation=previous.get((before_fen, after_fen, move.uci())),
+                    san=san,
+                    captured=captured,
+                    capture_square=capture_square,
+                    outcome_symbol=outcome_symbol,
+                )
+            )
+        self._tracked = tracked
+
+    def _update_annotation_label(self) -> None:
+        if not self._tracked:
+            self._set_annotation_label(None)
+            return
+        self._set_annotation_label(self._tracked[-1])
+
+    def _set_annotation_label(self, tracked: TrackedMove | None) -> None:
+        self._update_piece_annotation(tracked)
+        if not self.show_annotations.isChecked() or tracked is None:
+            self.annotation_label.setText("")
+            self.annotation_label.setStyleSheet("color:#8b93a5; font-weight:700;")
+            return
+        annotation = tracked.annotation
+        if annotation is None:
+            self.annotation_label.setText("")
+            self.annotation_label.setStyleSheet("color:#8b93a5; font-weight:700;")
+            return
+        san = tracked.san or tracked.move.uci()
+        detail = ""
+        if annotation.delta_cp is not None and abs(annotation.delta_cp) < 1000:
+            detail = tr(
+                "annotation.detail", delta=f"{annotation.delta_cp / 100:+.2f}"
+            )
+        self.annotation_label.setText(
+            tr(
+                "annotation.last",
+                san=san,
+                symbol=annotation.symbol,
+                label=tr(annotation.label_key),
+                detail=detail,
+            )
+        )
+        self.annotation_label.setStyleSheet(
+            f"color:{self._annotation_color(annotation.category)}; font-weight:700;"
+        )
+
+    def _update_piece_annotation(self, tracked: TrackedMove | None) -> None:
+        """Draw the move annotation at the bottom-right of the moved piece."""
+        annotation = tracked.annotation if tracked is not None else None
+        if (
+            not self.show_annotations.isChecked()
+            or tracked is None
+            or annotation is None
+            or not annotation.is_notable
+        ):
+            self.board_view.set_piece_annotation(None)
+            return
+        self.board_view.set_piece_annotation(
+            annotation.symbol,
+            self._annotation_color(annotation.category),
+            tracked.move.to_square,
+        )
+
+    @staticmethod
+    def _annotation_color(category: str) -> str:
+        return {
+            "brilliant": "#34d399",
+            "good": "#a3e635",
+            "inaccuracy": "#fbbf24",
+            "mistake": "#fb923c",
+            "blunder": "#f87171",
+            "normal": "#8b93a5",
+        }.get(category, "#8b93a5")
+
+    def _on_analysis_result(self, result: object) -> None:
+        if self._replay_active or not isinstance(result, EngineResult):
+            return
+        if self._analysis_request_fen != self.board.fen():
+            return
+        self._latest_analysis = result
+        self._analysis_fen = self.board.fen()
+        self.eval_label.setText(result.score_text())
+        depth = (
+            f"{tr('common.depth')} {result.depth}"
+            if result.depth is not None
+            else f"{tr('common.depth')} —"
+        )
+        if result.nodes is not None:
+            depth += f" · {result.nodes:,} {tr('common.nodes')}"
+        self.depth_label.setText(depth)
+        self.eval_bar.set_eval(result.cp, result.mate)
+        pv = result.pv_san(self.board)
+        self.pv_view.setPlainText(" ".join(pv) if pv else "—")
+        self.analysis_status.setText(
+            f"{result.engine_name or 'Stockfish'} · {result.score_text()}"
+        )
+        self.analysis_status.setStyleSheet("color:#8b93a5;")
+
+    def _on_analysis_failed(self, message: str) -> None:
+        if self._replay_active:
+            return
+        if self._analysis_request_fen != self.board.fen():
+            return
+        self.analysis_status.setText(message)
+        self.analysis_status.setStyleSheet("color:#fca5a5;")
+
+    def _on_analysis_busy(self, busy: bool) -> None:
+        self.analysis_busy.setVisible(busy and not self._replay_active)
+
+    # ---------------------------------------------------------------- coach
+    def ask_coach(self, question: str) -> None:
+        if self._coach_worker is not None:
+            self.coach_status.setText(tr("status.coach_thinking"))
+            return
+        profile_id = self.coach_combo.currentData()
+        profile = self.settings.llm_profile(profile_id)
+        if profile is None:
+            self.coach_status.setText(tr("status.no_llm"))
+            return
+        self.coach_status.setText(tr("status.coach_thinking"))
+        self.coach_view.setPlainText("")
+        analysis = self._current_analysis()
+        worker = CoachWorker(
+            LLMCoach(profile),
+            self.board,
+            analysis=analysis,
+            question=question,
+            last_move_san=self.controller.last_move_san(),
+            parent=self,
+        )
+        worker.answer_ready.connect(self._on_coach_answer)
+        worker.failed.connect(self._on_coach_failed)
+        worker.finished.connect(lambda w=worker: self._on_coach_finished(w))
+        self._coach_worker = worker
+        worker.start()
+
+    def explain_last_move(self) -> None:
+        san = self.controller.last_move_san()
+        if not san:
+            self.coach_status.setText(tr("status.no_last_move"))
+            return
+        self.ask_coach(tr("prompt.coach_last_move", san=san))
+
+    def _current_analysis(self) -> EngineResult | None:
+        if self._latest_analysis is not None and self._analysis_fen == self.board.fen():
+            return self._latest_analysis
+        return None
+
+    def _on_coach_answer(self, text: str) -> None:
+        self.coach_view.setPlainText(text.strip())
+        self.coach_status.setText("")
+
+    def _on_coach_failed(self, message: str) -> None:
+        self.coach_view.setPlainText(message)
+        self.coach_status.setText(tr("settings.test_failed"))
+
+    def _on_coach_finished(self, worker: CoachWorker) -> None:
+        if worker is self._coach_worker:
+            self._coach_worker = None
+        worker.deleteLater()
+
+    # --------------------------------------------------------------- settings
+    def open_settings(self) -> None:
+        if self._replay_active:
+            self._exit_replay()
+        old_language = self.settings.language
+        dialog = SettingsDialog(self.settings, self)
+        if dialog.exec() != SettingsDialog.DialogCode.Accepted:
+            return
+        self.settings = dialog.settings
+        self.settings.save()
+        if self.settings.language != old_language:
+            set_language(self.settings.language)
+            self._reopen_window()
+            return
+        self._apply_settings()
+
+    def _apply_settings(self) -> None:
+        self.controller.refresh_settings(self.settings)
+        self.analysis_service.reconfigure(self.settings)
+        self.hint_service.reconfigure(self.settings)
+        self.time_spin.setValue(self.settings.time_limit)
+        self.auto_analyse.setChecked(self.settings.auto_analyse)
+        self.show_annotations.setChecked(self.settings.show_annotations)
+        self.annotation_label.setVisible(self.settings.show_annotations)
+        self.annotation_legend.setVisible(self.settings.show_annotations)
+        self._refresh_all_combos()
+        self._update_engine_note()
+        self.statusBar().showMessage(tr("settings.saved"), 4000)
+        self.request_analysis()
+
+    def _reopen_window(self) -> None:
+        new_window = MainWindow(self.settings)
+        new_window.show()
+        app = QApplication.instance()
+        if app is not None:
+            app._main_window = new_window  # type: ignore[attr-defined]
+        self.close()
+
+    # ---------------------------------------------------------------- helpers
+    def _player_label(self, color: bool) -> str:
+        eid = self.controller.players.get(color, "human")
+        return engine_name(self.settings, eid)
+
+    def _refresh_move_table(self) -> None:
+        self._sync_move_tracking()
+        show_annotations = self.show_annotations.isChecked()
+        rows = (len(self._tracked) + 1) // 2
+        self._syncing_move_table = True
+        try:
+            self.move_table.clearContents()
+            self.move_table.setRowCount(rows)
+            for index, tracked in enumerate(self._tracked):
+                row = index // 2
+                column = 1 if index % 2 == 0 else 2
+                number = row + 1
+                dots = "." if column == 1 else "..."
+                san = tracked.san or tracked.move.uci()
+                if tracked.outcome_symbol == "=":
+                    san = f"{san} ="
+                move_text = f"{number}{dots} {san}"
+
+                tip = move_text
+                if show_annotations and tracked.annotation is not None:
+                    tip = tr(
+                        "tooltip.move_annotation",
+                        move=tip,
+                        label=tr(tracked.annotation.label_key),
+                    )
+                if tracked.outcome_symbol == "#":
+                    tip = tr(
+                        "tooltip.move_outcome",
+                        move=tip,
+                        outcome=tr("annotation.checkmate"),
+                    )
+                elif tracked.outcome_symbol == "=":
+                    tip = tr(
+                        "tooltip.move_outcome",
+                        move=tip,
+                        outcome=tr("annotation.draw"),
+                    )
+
+                cell = QTableWidgetItem(san)
+                cell.setTextAlignment(
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+                )
+                cell.setToolTip(tip)
+                self.move_table.setItem(row, column, cell)
+
+                if column == 1:
+                    number_cell = QTableWidgetItem(f"{number}.")
+                    number_cell.setTextAlignment(
+                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                    )
+                    number_cell.setForeground(QColor("#8b93a5"))
+                    number_cell.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                    self.move_table.setItem(row, 0, number_cell)
+
+            target = self._replay_ply if self._replay_active else len(self._tracked)
+            self._sync_move_selection(target)
+        finally:
+            self._syncing_move_table = False
+        self._update_replay_controls()
+
+    def _update_engine_note(self) -> None:
+        white = self.white_combo.currentData()
+        black = self.black_combo.currentData()
+        notes: list[str] = []
+        missing = False
+        for side, eid in (
+            (tr("side.white"), white),
+            (tr("side.black"), black),
+        ):
+            if not eid or eid == "human":
+                continue
+            notes.append(
+                tr("status.engine_note", side=side, name=engine_name(self.settings, eid))
+            )
+            if eid.startswith("uci:"):
+                profile = self.settings.uci_profile(eid.split(":", 1)[1])
+                if profile is not None and not profile.resolved_path():
+                    missing = True
+        if missing:
+            notes.append(tr("status.engine_missing"))
+        self.engine_note.setText("　".join(notes))
+        self.engine_status.setText("")
+
+    def show_about(self) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle(tr("about.title"))
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(tr("about.text"))
+        box.addButton(tr("common.close"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self.settings.save()
+        self.controller.shutdown()
+        self.analysis_service.shutdown()
+        self.hint_service.shutdown()
+        workers = [self._coach_worker] if self._coach_worker else []
+        for worker in workers:
+            if worker is not None and worker.isRunning():
+                worker.requestInterruption()
+        for worker in workers:
+            if worker is None:
+                continue
+            try:
+                if not worker.wait(1500):
+                    worker.terminate()
+                    worker.wait(500)
+            except Exception:
+                pass
+        super().closeEvent(event)
