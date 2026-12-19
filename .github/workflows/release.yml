@@ -48,19 +48,29 @@ jobs:
           python -m pip install --no-deps "chess-widgets>=0.5"
           python -m pip install pyinstaller
 
-      - name: Build Windows executable
+      - name: Install Inno Setup
         if: runner.os == 'Windows'
-        shell: bash
-        run: python scripts/build_app.py --onefile
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
 
-      - name: Package Windows executable
+      - name: Build Windows application
         if: runner.os == 'Windows'
         shell: bash
+        run: python scripts/build_app.py
+
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          VERSION="${RELEASE_TAG#v}"
-          mkdir -p release
-          cp "dist/Chess Studio.exe" \
-            "release/Chess-Studio-${VERSION}-windows-x64.exe"
+          $roots = @(${env:ProgramFiles(x86)}, $env:ProgramFiles)
+          $iscc = $roots |
+            ForEach-Object { Join-Path $_ "Inno Setup 6\ISCC.exe" } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if (-not $iscc) { throw "Inno Setup compiler (ISCC.exe) was not found" }
+          $version = $env:RELEASE_TAG -replace '^v', ''
+          & $iscc "/DAppVersion=$version" "scripts\windows_installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build macOS application
         if: runner.os == 'macOS'
