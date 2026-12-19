@@ -1,0 +1,104 @@
+name: Build and release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            platform: windows-x64
+          - name: macOS
+            os: macos-latest
+            platform: macos
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "PySide6-Essentials>=6.8" "chess>=2.0"
+          python -m pip install --no-deps "chess-widgets>=0.5"
+          python -m pip install pyinstaller
+
+      - name: Build application
+        shell: bash
+        run: python scripts/build_app.py
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          python scripts/package_release.py \
+            --version "$VERSION" \
+            --platform windows-x64 \
+            --format zip \
+            --output release
+
+      - name: Package macOS archive
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          mkdir -p release
+          ditto -c -k --sequesterRsrc --keepParent \
+            "dist/Chess Studio.app" \
+            "release/Chess-Studio-${VERSION}-macos.zip"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: release/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List release files
+        run: ls -lh artifacts
+
+      - name: Upload assets to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Chess Studio ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          files: artifacts/*
+          fail_on_unmatched_files: true
