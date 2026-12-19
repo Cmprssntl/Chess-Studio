@@ -51,9 +51,13 @@ from ..game.annotate import (
     classify_move,
     pgn_to_text,
 )
-from ..game.clock import format_clock
+from ..game.autosave import (
+    SavedGame,
+    annotation_from_dict,
+    annotation_to_dict,
+)
 from ..game.controller import GameController
-from ..game.setup import TIME_MODES, GameSetup, preset_for_setup
+from ..game.setup import TIME_MODES, GameSetup, time_preset_key
 from ..game.workers import CallableWorker, CoachWorker
 from ..i18n import set_language, tr
 from .board_view import BoardView
@@ -62,7 +66,7 @@ from .game_setup import GameSetupDialog
 from .settings_dialog import SettingsDialog
 from .theme import APP_STYLE
 from .toast import ToastBanner
-from .widgets import EvalBar
+from .widgets import ClockFace, EvalBar
 
 
 class MainWindow(QMainWindow):
@@ -86,6 +90,7 @@ class MainWindow(QMainWindow):
         self._game_over_text = ""
         self._setup_locked = False
         self._startup_checked = False
+        self._skip_autosave = False
         self._download_worker: CallableWorker | None = None
         self._move_started_at = time.monotonic()
         self._reminder_warned = False
@@ -116,7 +121,8 @@ class MainWindow(QMainWindow):
         self._build_menu()
         self._connect_signals()
         self._refresh_all_combos()
-        self.start_new_game()
+        if not self._restore_autosave():
+            self.start_new_game()
         self._clock_timer.timeout.connect(self._on_clock_tick)
         self._clock_timer.start()
         QTimer.singleShot(500, self._check_engine_on_startup)
@@ -150,11 +156,17 @@ class MainWindow(QMainWindow):
         title_row.addStretch(1)
         left_layout.addLayout(title_row)
 
+        self.top_clock_face = ClockFace()
+        left_layout.addWidget(self.top_clock_face)
+
         board_row = QHBoxLayout()
         board_row.setSpacing(8)
         board_row.addWidget(self.eval_bar)
         board_row.addWidget(self.board_view, 1)
         left_layout.addLayout(board_row, 1)
+
+        self.bottom_clock_face = ClockFace()
+        left_layout.addWidget(self.bottom_clock_face)
 
         status_card = QFrame()
         status_card.setObjectName("Card")
@@ -332,34 +344,9 @@ class MainWindow(QMainWindow):
         self.engine_note.setStyleSheet("color:#8b93a5;")
         section.body.addWidget(self.engine_note)
 
-        clock_card = QFrame()
-        clock_card.setObjectName("Card")
-        clock_layout = QHBoxLayout(clock_card)
-        clock_layout.setContentsMargins(10, 6, 10, 6)
-        clock_layout.setSpacing(8)
-        clock_title = QLabel(tr("label.clock"))
-        clock_title.setStyleSheet("color:#8b93a5; font-weight:700;")
-        self.white_clock_label = QLabel("—")
-        self.black_clock_label = QLabel("—")
-        mono = (
-            "font-family:'JetBrains Mono','DejaVu Sans Mono',monospace;"
-            "font-size:18px; font-weight:700; color:#cfd4df;"
-        )
-        self.white_clock_label.setStyleSheet(mono)
-        self.black_clock_label.setStyleSheet(mono)
         self.clock_info = QLabel("")
         self.clock_info.setStyleSheet("color:#8b93a5;")
-        clock_layout.addWidget(clock_title)
-        clock_layout.addWidget(QLabel(tr("side.white")))
-        clock_layout.addWidget(self.white_clock_label)
-        clock_layout.addSpacing(10)
-        clock_layout.addWidget(QLabel(tr("side.black")))
-        clock_layout.addWidget(self.black_clock_label)
-        clock_layout.addStretch(1)
-        clock_layout.addWidget(self.clock_info)
-        self.clock_card = clock_card
-        clock_card.setVisible(False)
-        section.body.addWidget(clock_card)
+        section.body.addWidget(self.clock_info)
 
         self.white_combo.currentIndexChanged.connect(self._on_game_engine_changed)
         self.black_combo.currentIndexChanged.connect(self._on_game_engine_changed)
@@ -662,11 +649,150 @@ class MainWindow(QMainWindow):
             anchor=self.board_view,
         )
 
+    # ----------------------------------------------------------- autosave
+    def _apply_saved_annotations(
+        self, saved_annotations: list[dict | None]
+    ) -> None:
+        if not saved_annotations:
+            return
+        changed = False
+        for index, tracked in enumerate(self._tracked):
+            if index >= len(saved_annotations):
+                break
+            annotation = annotation_from_dict(saved_annotations[index])
+            if annotation is not None:
+                tracked.annotation = annotation
+                changed = True
+        if changed:
+            self._refresh_move_table()
+            self._update_annotation_label()
+
+    def _restore_autosave(self) -> bool:
+        saved = SavedGame.load()
+        if saved is None:
+            return False
+        if saved.board() is None:
+            SavedGame.clear()
+            return False
+
+        white = saved.white_engine or "human"
+        black = saved.black_engine or "human"
+        if find_option(self.settings, white) is None:
+            white = "human"
+        if find_option(self.settings, black) is None:
+            black = "human"
+        mode = saved.time_mode if saved.time_mode in TIME_MODES else "unlimited"
+        realtime = mode == "realtime"
+        self.settings.white_engine = white
+        self.settings.black_engine = black
+        self.settings.time_limit = max(0.01, saved.time_limit)
+        self.settings.time_mode = mode
+        self.settings.clock_minutes = (
+            max(0.0, saved.clock_minutes) if realtime else 0.0
+        )
+        self.settings.clock_increment = (
+            max(0.0, saved.clock_increment) if realtime else 0.0
+        )
+        self.settings.move_reminder = max(0.0, saved.move_reminder)
+        self.settings.start_fen = (
+            ""
+            if not saved.start_fen or saved.start_fen == chess.STARTING_FEN
+            else saved.start_fen
+        )
+        self.settings.use_profile_params = (
+            saved.override_skill is None and saved.override_time is None
+        )
+        if saved.override_skill is not None:
+            self.settings.skill_override = saved.override_skill
+        if saved.override_time is not None:
+            self.settings.time_override = saved.override_time
+        self.settings.setup_preset = (
+            time_preset_key(saved.clock_minutes, saved.clock_increment)
+            if realtime
+            else "custom"
+        )
+        self._refresh_all_combos()
+        self.time_spin.setValue(self.settings.time_limit)
+
+        self._latest_analysis = None
+        self._analysis_fen = None
+        self._analysis_request_fen = None
+        self._hint_fen = None
+        self._tracked = []
+        self._position_evals = {}
+        self._game_finished = False
+        self._game_over_text = ""
+        self._move_started_at = time.monotonic()
+        self._reminder_warned = False
+        self.board_view.clear_hint()
+        self.eval_bar.clear()
+        self.eval_label.setText("—")
+        self.depth_label.setText("")
+        self.annotation_label.setText("")
+        self.pv_view.clear()
+        self.coach_view.clear()
+        self.coach_status.setText("")
+        self.analysis_status.setText(tr("status.waiting_analysis"))
+        self.error_label.hide()
+        self.toast.hide()
+
+        self.board_view.set_flipped(saved.flipped)
+        self.eval_bar.set_flipped(saved.flipped)
+        if not self.controller.restore_game(saved):
+            SavedGame.clear()
+            return False
+        self._apply_saved_annotations(saved.annotations)
+        self._set_setup_locked(True)
+        self._update_board_outcome_badge(self.board)
+        self._update_engine_note()
+        self._update_clock_display()
+        self.statusBar().showMessage(tr("status.game_restored"), 5000)
+        return True
+
+    def _save_autosave(self) -> None:
+        try:
+            self._sync_move_tracking()
+        except Exception:  # noqa: BLE001 - never block closing
+            pass
+        clock = self.controller.clock
+        paused = (
+            self._replay_was_paused
+            if self._replay_active
+            else self.controller.paused
+        )
+        SavedGame(
+            start_fen=self.board.root().fen(),
+            moves=[move.uci() for move in self.board.move_stack],
+            white_engine=self.controller.players.get(
+                chess.WHITE, self.settings.white_engine
+            ),
+            black_engine=self.controller.players.get(
+                chess.BLACK, self.settings.black_engine
+            ),
+            time_mode=self.settings.time_mode,
+            clock_minutes=clock.minutes,
+            clock_increment=clock.increment,
+            white_ms=clock.remaining_ms(chess.WHITE),
+            black_ms=clock.remaining_ms(chess.BLACK),
+            clock_turn="white" if clock.turn == chess.WHITE else "black",
+            clock_running=clock.running,
+            paused=paused,
+            move_reminder=self.settings.move_reminder,
+            time_limit=self.settings.time_limit,
+            override_skill=self.controller.skill_level,
+            override_time=self.controller.override_time,
+            game_over_text=self._game_over_text,
+            flipped=self.board_view.flipped,
+            annotations=[
+                annotation_to_dict(item.annotation) for item in self._tracked
+            ],
+        ).save()
+
     def _setup_from_controls(self) -> GameSetup:
         mode = (
             self.settings.time_mode
             if self.settings.time_mode in TIME_MODES
-            else "correspondence"
+            else "unlimited"
         )
         return GameSetup(
             white_engine=self.white_combo.currentData() or "human",
@@ -725,13 +851,10 @@ class MainWindow(QMainWindow):
             white = "human"
         if find_option(self.settings, black) is None:
             black = "human"
-        mode = setup.time_mode if setup.time_mode in TIME_MODES else "correspondence"
-        effective_minutes = (
-            0.0 if mode == "correspondence" else max(0.0, setup.clock_minutes)
-        )
-        effective_increment = (
-            0.0 if mode == "correspondence" else max(0.0, setup.clock_increment)
-        )
+        mode = setup.time_mode if setup.time_mode in TIME_MODES else "unlimited"
+        realtime = mode == "realtime"
+        effective_minutes = max(0.0, setup.clock_minutes) if realtime else 0.0
+        effective_increment = max(0.0, setup.clock_increment) if realtime else 0.0
         self.settings.white_engine = white
         self.settings.black_engine = black
         self.settings.time_limit = setup.time_limit
@@ -747,7 +870,9 @@ class MainWindow(QMainWindow):
             self.settings.skill_override = setup.override_skill
         if setup.override_time is not None:
             self.settings.time_override = setup.override_time
-        self.settings.setup_preset = preset_for_setup(setup)
+        self.settings.setup_preset = time_preset_key(
+            effective_minutes, effective_increment
+        )
         self.settings.auto_analyse = self.auto_analyse.isChecked()
         self.settings.save()
 
@@ -802,6 +927,7 @@ class MainWindow(QMainWindow):
         flipped = not self.board_view.flipped
         self.board_view.set_flipped(flipped)
         self.eval_bar.set_flipped(flipped)
+        self._update_clock_display()
 
     def _toggle_pause(self) -> None:
         if self._replay_active:
@@ -823,27 +949,10 @@ class MainWindow(QMainWindow):
     def _update_clock_display(self) -> None:
         clock = self.controller.clock
         if not clock.enabled:
-            self.clock_card.setVisible(False)
+            self.top_clock_face.hide()
+            self.bottom_clock_face.hide()
+            self.clock_info.setText(tr("status.no_clock"))
             return
-        self.clock_card.setVisible(True)
-        mono = (
-            "font-family:'JetBrains Mono','DejaVu Sans Mono',monospace;"
-            "font-size:18px; font-weight:700; "
-        )
-        white_active = clock.running and clock.turn == chess.WHITE
-        black_active = clock.running and clock.turn == chess.BLACK
-        self.white_clock_label.setText(
-            format_clock(clock.remaining_ms(chess.WHITE))
-        )
-        self.black_clock_label.setText(
-            format_clock(clock.remaining_ms(chess.BLACK))
-        )
-        self.white_clock_label.setStyleSheet(
-            mono + ("color:#34d399;" if white_active else "color:#cfd4df;")
-        )
-        self.black_clock_label.setStyleSheet(
-            mono + ("color:#34d399;" if black_active else "color:#cfd4df;")
-        )
         self.clock_info.setText(
             tr(
                 "status.clock_info",
@@ -851,6 +960,28 @@ class MainWindow(QMainWindow):
                 increment=clock.increment,
             )
         )
+        # Top/bottom follow the board orientation (as in Lichess).
+        top_color = chess.WHITE if self.board_view.flipped else chess.BLACK
+        bottom_color = not top_color
+        for color, face in (
+            (top_color, self.top_clock_face),
+            (bottom_color, self.bottom_clock_face),
+        ):
+            side_name = (
+                tr("side.white") if color == chess.WHITE else tr("side.black")
+            )
+            eid = self.controller.players.get(color, "human")
+            player_text = tr(
+                "status.clock_player",
+                side=side_name,
+                name=engine_name(self.settings, eid),
+            )
+            active = clock.running and clock.turn == color
+            face.set_state(
+                player_text,
+                clock.remaining_ms(color),
+                active=active,
+            )
 
     def _on_clock_tick(self) -> None:
         if self._replay_active or self._game_finished or self.controller.paused:
@@ -1746,6 +1877,8 @@ class MainWindow(QMainWindow):
         self.request_analysis()
 
     def _reopen_window(self) -> None:
+        self._save_autosave()
+        self._skip_autosave = True
         new_window = MainWindow(self.settings)
         new_window.show()
         app = QApplication.instance()
@@ -1861,6 +1994,8 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if not self._skip_autosave:
+            self._save_autosave()
         self.settings.save()
         self.controller.shutdown()
         self.analysis_service.shutdown()

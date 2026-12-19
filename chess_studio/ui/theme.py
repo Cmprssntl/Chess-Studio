@@ -211,6 +211,15 @@ QSplitter::handle {
     background: #16181d;
     width: 6px;
 }
+QFrame#ClockFace {
+    background-color: #151a21;
+    border: 1px solid #2a2f3a;
+    border-radius: 10px;
+}
+QFrame#ClockFace[active="true"] {
+    border: 1px solid #3d8b72;
+    background-color: #16221f;
+}
 QPushButton#PromotionButton {
     background-color: #232833;
     border: 1px solid #343b4a;

@@ -52,9 +52,42 @@ class GameClockTest(unittest.TestCase):
         self.assertEqual(clock.turn, chess.WHITE)
         self.assertFalse(clock.running)
 
+    def test_restore_saved_clock(self) -> None:
+        clock = GameClock()
+        clock.restore(
+            minutes=5.0,
+            increment=3.0,
+            white_ms=301_000,
+            black_ms=298_000,
+            turn=chess.BLACK,
+            running=True,
+            now=100.0,
+        )
+        self.assertTrue(clock.enabled)
+        self.assertEqual(clock.turn, chess.BLACK)
+        self.assertEqual(clock.remaining_ms(chess.WHITE, now=105.0), 301_000)
+        self.assertEqual(clock.remaining_ms(chess.BLACK, now=105.0), 293_000)
+        clock.stop(now=106.0)
+        self.assertEqual(clock.black_ms, 292_000)
+
+    def test_restore_disabled_clock_stays_stopped(self) -> None:
+        clock = GameClock()
+        clock.restore(
+            minutes=0.0,
+            increment=0.0,
+            white_ms=0,
+            black_ms=0,
+            turn=chess.WHITE,
+            running=True,
+        )
+        self.assertFalse(clock.enabled)
+        self.assertFalse(clock.running)
+
     def test_format_clock(self) -> None:
         self.assertEqual(format_clock(0), "0:00")
         self.assertEqual(format_clock(65_000), "1:05")
+        self.assertEqual(format_clock(65_000, pad_minutes=True), "01:05")
+        self.assertEqual(format_clock(300_000, pad_minutes=True), "05:00")
         self.assertEqual(format_clock(3_600_000), "1:00:00")
         self.assertEqual(format_clock(3_725_000), "1:02:05")
 

@@ -1,21 +1,33 @@
 """Normalised game setup: sides, board, clock and engine parameters.
 
 The setup dialog produces a :class:`GameSetup`; the controller locks it in for
-the whole game so the configuration cannot change mid-game.  Presets are plain
-data and can be unit-tested without Qt.
+the whole game so the configuration cannot change mid-game.  Time controls use
+the same categories as Lichess: bullet, blitz, rapid and classical.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import chess
 
-# White gives queen odds: the white queen on d1 is removed.
-ODDS_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNB1KBNR w KQkq - 0 1"
+TIME_MODES = ("unlimited", "realtime", "correspondence")
+TIME_CATEGORIES = ("bullet", "blitz", "rapid", "classical")
 
-
-TIME_MODES = ("realtime", "correspondence", "custom")
+# Standard Lichess-style real-time controls (minutes, increment seconds).
+TIME_CONTROLS: tuple[tuple[float, float], ...] = (
+    (1.0, 0.0),
+    (2.0, 1.0),
+    (3.0, 0.0),
+    (3.0, 2.0),
+    (5.0, 0.0),
+    (5.0, 3.0),
+    (10.0, 0.0),
+    (10.0, 5.0),
+    (15.0, 10.0),
+    (30.0, 0.0),
+    (30.0, 20.0),
+)
 
 
 @dataclass(frozen=True)
@@ -23,9 +35,8 @@ class GameSetup:
     white_engine: str = "human"
     black_engine: str = "uci:uci-stockfish"
     time_limit: float = 0.8
-    # How time is defined: realtime (clock + flag fall), correspondence
-    # (no time limit) or custom (free-form clock values).
-    time_mode: str = "correspondence"
+    # unlimited | realtime | correspondence
+    time_mode: str = "unlimited"
     clock_minutes: float = 0.0
     clock_increment: float = 0.0
     move_reminder: float = 0.0
@@ -39,50 +50,60 @@ class GameSetup:
 
     @property
     def clock_enabled(self) -> bool:
-        return self.time_mode != "correspondence" and self.clock_minutes > 0
+        return self.time_mode == "realtime" and self.clock_minutes > 0
 
     def effective_clock_minutes(self) -> float:
-        return self.clock_minutes if self.time_mode != "correspondence" else 0.0
+        return self.clock_minutes if self.clock_enabled else 0.0
 
     def effective_clock_increment(self) -> float:
-        return self.clock_increment if self.time_mode != "correspondence" else 0.0
+        return self.clock_increment if self.clock_enabled else 0.0
 
 
-PRESETS: dict[str, dict[str, object]] = {
-    "standard": {
-        "time_mode": "correspondence",
-        "start_fen": "",
-        "clock_minutes": 0.0,
-        "clock_increment": 0.0,
-    },
-    "blitz": {
-        "time_mode": "realtime",
-        "start_fen": "",
-        "clock_minutes": 3.0,
-        "clock_increment": 2.0,
-    },
-    "rapid": {
-        "time_mode": "realtime",
-        "start_fen": "",
-        "clock_minutes": 10.0,
-        "clock_increment": 0.0,
-    },
-    "odds": {
-        "time_mode": "correspondence",
-        "start_fen": ODDS_FEN,
-        "clock_minutes": 0.0,
-        "clock_increment": 0.0,
-    },
-    "custom": {},
-}
+def time_category(minutes: float, increment: float) -> str:
+    """Classify a time control using Lichess' estimated-duration rule.
+
+    The estimate is ``minutes + increment * 2 / 3``; the boundaries are
+    ``< 3`` bullet, ``< 8`` blitz, ``< 25`` rapid and everything else
+    classical.  This gives exactly the groups shown by Lichess:
+    1+0/2+1 bullet, 3+0..5+3 blitz, 10+0..15+10 rapid, 30+0/30+20 classical.
+    """
+    if minutes <= 0:
+        return "unlimited"
+    estimate = float(minutes) + float(increment) * (2.0 / 3.0)
+    if estimate < 3.0:
+        return "bullet"
+    if estimate < 8.0:
+        return "blitz"
+    if estimate < 25.0:
+        return "rapid"
+    return "classical"
 
 
-def apply_preset(name: str, setup: GameSetup) -> GameSetup:
-    """Return *setup* with the preset's board/clock values applied."""
-    changes = PRESETS.get(name, {})
-    if not changes:
-        return setup
-    return replace(setup, **changes)
+def time_preset_key(minutes: float, increment: float) -> str:
+    """Return ``"5+3"`` for a standard control, or ``"custom"``."""
+    for preset_minutes, preset_increment in TIME_CONTROLS:
+        if (
+            abs(preset_minutes - float(minutes)) < 1e-9
+            and abs(preset_increment - float(increment)) < 1e-9
+        ):
+            return f"{preset_minutes:g}+{preset_increment:g}"
+    return "custom"
+
+
+def time_control_text(minutes: float, increment: float) -> str:
+    return f"{float(minutes):g}+{float(increment):g}"
+
+
+def strength_to_skill(level: int) -> int:
+    """Map the Lichess 1-8 strength selector to UCI Skill Level 0-20."""
+    level = max(1, min(8, int(level)))
+    return max(0, min(20, int(round((level - 1) * 20 / 7))))
+
+
+def skill_to_strength(skill: int) -> int:
+    """Map UCI Skill Level 0-20 to the closest 1-8 strength level."""
+    skill = max(0, min(20, int(skill)))
+    return max(1, min(8, int(round(skill * 7 / 20)) + 1))
 
 
 def valid_fen(fen: str) -> bool:
@@ -94,19 +115,3 @@ def valid_fen(fen: str) -> bool:
     except ValueError:
         return False
     return True
-
-
-def preset_for_setup(setup: GameSetup) -> str:
-    """Best-effort mapping from values back to a preset name."""
-    for name in ("standard", "blitz", "rapid", "odds"):
-        candidate = apply_preset(name, setup)
-        if (
-            candidate.start_fen == setup.start_fen
-            and candidate.time_mode == setup.time_mode
-            and candidate.effective_clock_minutes()
-            == setup.effective_clock_minutes()
-            and candidate.effective_clock_increment()
-            == setup.effective_clock_increment()
-        ):
-            return name
-    return "custom"

@@ -171,11 +171,31 @@ class ConfigDefaultsTest(unittest.TestCase):
             loaded = AppSettings.load(path)
             self.assertEqual(loaded.time_mode, "realtime")
 
-    def test_invalid_time_mode_falls_back_to_correspondence(self) -> None:
+    def test_invalid_time_mode_falls_back_to_unlimited(self) -> None:
         settings = AppSettings()
         settings.time_mode = "bullet"
         settings.ensure_defaults()
-        self.assertEqual(settings.time_mode, "correspondence")
+        self.assertEqual(settings.time_mode, "unlimited")
+
+    def test_old_custom_mode_migrates(self) -> None:
+        settings = AppSettings()
+        settings.time_mode = "custom"
+        settings.clock_minutes = 5.0
+        settings.ensure_defaults()
+        self.assertEqual(settings.time_mode, "realtime")
+
+        settings = AppSettings()
+        settings.time_mode = "custom"
+        settings.clock_minutes = 0.0
+        settings.ensure_defaults()
+        self.assertEqual(settings.time_mode, "unlimited")
+
+    def test_realtime_gets_default_clock_if_missing(self) -> None:
+        settings = AppSettings()
+        settings.time_mode = "realtime"
+        settings.clock_minutes = 0.0
+        settings.ensure_defaults()
+        self.assertEqual(settings.clock_minutes, 5.0)
 
     def test_startup_prompt_suppression_defaults_off(self) -> None:
         self.assertFalse(AppSettings().engine_prompt_suppressed)

@@ -18,6 +18,7 @@ from ..engines.base import ChessEngine, EngineResult
 from ..engines.registry import create_engine
 from ..i18n import tr
 from .annotate import white_cp
+from .autosave import SavedGame
 from .clock import GameClock, format_clock
 from .workers import CallableWorker, EngineWorker
 
@@ -99,6 +100,23 @@ class GameController(QObject):
         self.board_view.clear_hint()
         self.board_view.set_board(self.board)
 
+        self._create_engines()
+
+        # If exactly one side is human, put that side at the bottom.
+        white_human = self.players[chess.WHITE] == "human"
+        black_human = self.players[chess.BLACK] == "human"
+        self.board_view.set_flipped(black_human and not white_human)
+
+        self.paused_changed.emit(False)
+        self.position_changed.emit()
+        self.thinking_changed.emit(False, "")
+        if self._check_game_over():
+            return
+        self.clock.start()
+        self.clock_changed.emit()
+        self._request_schedule(delay=50)
+
+    def _create_engines(self) -> None:
         for color, engine_id in self.players.items():
             try:
                 engine = create_engine(
@@ -115,19 +133,81 @@ class GameController(QObject):
                 engine.context_provider = self.llm_context  # type: ignore[attr-defined]
             self.engines[color] = engine  # type: ignore[assignment]
 
-        # If exactly one side is human, put that side at the bottom.
-        white_human = self.players[chess.WHITE] == "human"
-        black_human = self.players[chess.BLACK] == "human"
-        self.board_view.set_flipped(black_human and not white_human)
+    def restore_game(self, saved: SavedGame) -> bool:
+        """Restore a game saved by :class:`chess_studio.game.autosave.SavedGame`."""
+        if saved.board() is None:
+            return False
+        self.players = {
+            chess.WHITE: saved.white_engine or "human",
+            chess.BLACK: saved.black_engine or "human",
+        }
+        self.override_time = (
+            None
+            if saved.override_time is None
+            else max(0.01, float(saved.override_time))
+        )
+        self.skill_level = saved.override_skill
+        self.start_fen = (
+            saved.start_fen
+            if saved.start_fen and saved.start_fen != chess.STARTING_FEN
+            else ""
+        )
+        self._generation += 1
+        self._schedule_queued = False
+        self._pending_schedule = False
+        self.paused = bool(saved.paused)
+        self._abort_active()
+        self._retire_engines()
 
-        self.paused_changed.emit(False)
+        try:
+            self.board.reset()
+            self.board.set_fen(saved.start_fen or chess.STARTING_FEN)
+            for move_uci in saved.moves:
+                self.board.push(chess.Move.from_uci(move_uci))
+        except Exception:  # noqa: BLE001 - invalid save
+            return False
+
+        self.clock.restore(
+            minutes=saved.clock_minutes,
+            increment=saved.clock_increment,
+            white_ms=saved.white_ms,
+            black_ms=saved.black_ms,
+            turn=chess.WHITE if saved.clock_turn == "white" else chess.BLACK,
+            running=saved.clock_running,
+        )
+        self.board_view.clear_hint()
+        self.board_view.set_board(self.board)
+        self._create_engines()
+        self.board_view.set_flipped(saved.flipped)
+        self.board_view.set_input_enabled(True)
+        self.paused_changed.emit(self.paused)
         self.position_changed.emit()
         self.thinking_changed.emit(False, "")
-        if self._check_game_over():
-            return
+
+        if saved.game_over_text:
+            self.paused = True
+            self.clock.stop()
+            self.board_view.set_input_enabled(False)
+            self.clock_changed.emit()
+            self.game_over.emit(saved.game_over_text)
+            return True
+        if self.board.is_game_over():
+            self.clock.stop()
+            self.board_view.set_input_enabled(False)
+            self.clock_changed.emit()
+            self._check_game_over()
+            return True
+        if self.paused:
+            self.board_view.set_input_enabled(True)
+            self.clock.stop()
+            self.clock_changed.emit()
+            return True
+        self.paused = False
+        self.board_view.set_input_enabled(True)
         self.clock.start()
         self.clock_changed.emit()
-        self._request_schedule(delay=50)
+        self._request_schedule(delay=60)
+        return True
 
     def stop_engines(self) -> None:
         """Stop automatic play; the user can take over manually."""

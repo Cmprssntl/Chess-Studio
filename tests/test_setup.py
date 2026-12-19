@@ -5,83 +5,86 @@ import unittest
 import chess
 
 from chess_studio.game.setup import (
-    ODDS_FEN,
+    TIME_CONTROLS,
     GameSetup,
-    apply_preset,
-    preset_for_setup,
+    skill_to_strength,
+    strength_to_skill,
+    time_category,
+    time_control_text,
+    time_preset_key,
     valid_fen,
 )
 
 
 class GameSetupTest(unittest.TestCase):
-    def test_default_is_standard_start(self) -> None:
+    def test_default_is_standard_start_untimed(self) -> None:
         setup = GameSetup()
         self.assertEqual(setup.fen(), chess.STARTING_FEN)
-        self.assertEqual(setup.time_mode, "correspondence")
+        self.assertEqual(setup.time_mode, "unlimited")
         self.assertFalse(setup.clock_enabled)
-        self.assertEqual(preset_for_setup(setup), "standard")
+        self.assertEqual(setup.effective_clock_minutes(), 0.0)
+        self.assertEqual(setup.effective_clock_increment(), 0.0)
 
-    def test_presets(self) -> None:
-        standard = GameSetup()
-        blitz = apply_preset("blitz", standard)
-        self.assertEqual(blitz.time_mode, "realtime")
-        self.assertEqual((blitz.clock_minutes, blitz.clock_increment), (3.0, 2.0))
-        self.assertTrue(blitz.clock_enabled)
-        self.assertEqual(preset_for_setup(blitz), "blitz")
-
-        rapid = apply_preset("rapid", standard)
-        self.assertEqual(rapid.time_mode, "realtime")
-        self.assertEqual((rapid.clock_minutes, rapid.clock_increment), (10.0, 0.0))
-        self.assertEqual(preset_for_setup(rapid), "rapid")
-
-        odds = apply_preset("odds", standard)
-        self.assertEqual(odds.time_mode, "correspondence")
-        self.assertEqual(odds.start_fen, ODDS_FEN)
-        self.assertEqual(preset_for_setup(odds), "odds")
-        board = chess.Board(odds.fen())
-        self.assertIsNone(board.piece_at(chess.D1))
-
-        custom = apply_preset("custom", standard)
-        self.assertEqual(custom, standard)
-
-    def test_preset_round_trip_keeps_other_fields(self) -> None:
-        setup = GameSetup(
-            white_engine="human",
-            override_skill=5,
-            move_reminder=12.0,
-            start_fen="",
-        )
-        blitz = apply_preset("blitz", setup)
-        self.assertEqual(blitz.override_skill, 5)
-        self.assertEqual(blitz.move_reminder, 12.0)
-        self.assertEqual(preset_for_setup(blitz), "blitz")
+    def test_lichess_time_categories_match_presets(self) -> None:
+        expected = {
+            (1, 0): "bullet",
+            (2, 1): "bullet",
+            (3, 0): "blitz",
+            (3, 2): "blitz",
+            (5, 0): "blitz",
+            (5, 3): "blitz",
+            (10, 0): "rapid",
+            (10, 5): "rapid",
+            (15, 10): "rapid",
+            (30, 0): "classical",
+            (30, 20): "classical",
+        }
+        self.assertEqual(set(TIME_CONTROLS), {(float(m), float(i)) for m, i in expected})
+        for (minutes, increment), category in expected.items():
+            self.assertEqual(time_category(minutes, increment), category)
+            key = time_control_text(minutes, increment)
+            self.assertEqual(time_preset_key(minutes, increment), key)
+        self.assertEqual(time_category(0, 0), "unlimited")
+        self.assertEqual(time_category(7, 2), "rapid")
+        self.assertEqual(time_preset_key(7, 2), "custom")
+        self.assertEqual(time_control_text(5, 3), "5+3")
 
     def test_time_modes(self) -> None:
+        unlimited = GameSetup(
+            time_mode="unlimited", clock_minutes=5.0, clock_increment=2.0
+        )
+        self.assertFalse(unlimited.clock_enabled)
+        self.assertEqual(unlimited.effective_clock_minutes(), 0.0)
+        self.assertEqual(unlimited.effective_clock_increment(), 0.0)
+
         correspondence = GameSetup(
             time_mode="correspondence", clock_minutes=5.0, clock_increment=2.0
         )
         self.assertFalse(correspondence.clock_enabled)
         self.assertEqual(correspondence.effective_clock_minutes(), 0.0)
-        self.assertEqual(correspondence.effective_clock_increment(), 0.0)
-        self.assertEqual(preset_for_setup(correspondence), "standard")
 
         realtime = GameSetup(
             time_mode="realtime", clock_minutes=5.0, clock_increment=2.0
         )
         self.assertTrue(realtime.clock_enabled)
-        self.assertEqual(preset_for_setup(realtime), "custom")
+        self.assertEqual(realtime.effective_clock_minutes(), 5.0)
+        self.assertEqual(realtime.effective_clock_increment(), 2.0)
 
-        custom = GameSetup(
-            time_mode="custom", clock_minutes=5.0, clock_increment=2.0
-        )
-        self.assertTrue(custom.clock_enabled)
-        self.assertEqual(custom.effective_clock_minutes(), 5.0)
-        self.assertEqual(preset_for_setup(custom), "custom")
+        zero = GameSetup(time_mode="realtime", clock_minutes=0.0)
+        self.assertFalse(zero.clock_enabled)
+
+    def test_strength_mapping(self) -> None:
+        self.assertEqual(strength_to_skill(1), 0)
+        self.assertEqual(strength_to_skill(8), 20)
+        self.assertEqual(skill_to_strength(0), 1)
+        self.assertEqual(skill_to_strength(20), 8)
+        for level in range(1, 9):
+            self.assertEqual(skill_to_strength(strength_to_skill(level)), level)
 
     def test_fen_validation(self) -> None:
         self.assertTrue(valid_fen(""))
         self.assertTrue(valid_fen(chess.STARTING_FEN))
-        self.assertTrue(valid_fen(ODDS_FEN))
+        self.assertTrue(valid_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1"))
         self.assertFalse(valid_fen("not a fen"))
         self.assertFalse(valid_fen("hello world"))
 

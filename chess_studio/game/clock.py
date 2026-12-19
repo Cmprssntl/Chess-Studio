@@ -54,6 +54,28 @@ class GameClock:
         self.running = False
         self._since = None
 
+    def restore(
+        self,
+        *,
+        minutes: float,
+        increment: float,
+        white_ms: int,
+        black_ms: int,
+        turn: bool,
+        running: bool,
+        now: float | None = None,
+    ) -> None:
+        """Restore saved clock state without ticking while the app was closed."""
+        self.minutes = max(0.0, float(minutes))
+        self.increment = max(0.0, float(increment))
+        self.white_ms = max(0, int(white_ms))
+        self.black_ms = max(0, int(black_ms))
+        self.turn = bool(turn)
+        self.running = bool(running) and self.enabled
+        self._since = (
+            (time.monotonic() if now is None else now) if self.running else None
+        )
+
     def start(self, *, now: float | None = None) -> None:
         if not self.enabled:
             return
@@ -121,11 +143,13 @@ class GameClock:
         self._since = moment
 
 
-def format_clock(milliseconds: int) -> str:
+def format_clock(milliseconds: int, *, pad_minutes: bool = False) -> str:
     """Format milliseconds as ``m:ss`` (or ``h:mm:ss`` above one hour)."""
     total = max(0, int(milliseconds)) // 1000
     hours, rest = divmod(total, 3600)
     minutes, seconds = divmod(rest, 60)
     if hours:
         return f"{hours}:{minutes:02d}:{seconds:02d}"
+    if pad_minutes:
+        return f"{minutes:02d}:{seconds:02d}"
     return f"{minutes}:{seconds:02d}"

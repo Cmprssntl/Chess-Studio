@@ -12,3 +12,4 @@ engines/stockfish-*/
 *.pgn
 *.log
 settings.json
+autosave.json

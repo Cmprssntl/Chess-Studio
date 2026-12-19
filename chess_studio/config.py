@@ -150,13 +150,13 @@ class AppSettings:
     show_legal_moves: bool = True
     show_annotations: bool = True
     # ---------------------------------------------------------- game setup
-    # Time definition: realtime | correspondence (no limit) | custom
-    time_mode: str = "correspondence"
+    # Time definition: unlimited | realtime | correspondence (no limit)
+    time_mode: str = "unlimited"
     clock_minutes: float = 0.0
     clock_increment: float = 0.0
     move_reminder: float = 0.0
     start_fen: str = ""
-    setup_preset: str = "standard"
+    setup_preset: str = "custom"
     # Deprecated: game setup now always offers editable override fields.
     use_profile_params: bool = True
     skill_override: int = 12
@@ -198,10 +198,15 @@ class AppSettings:
         for profile in self.llm_profiles:
             if profile.reasoning not in valid_reasoning:
                 profile.reasoning = "unsupported"
-        if self.time_mode not in {"realtime", "correspondence", "custom"}:
-            self.time_mode = "correspondence"
+        if self.time_mode == "custom":
+            # Migration from the earlier realtime/correspondence/custom UI.
+            self.time_mode = "realtime" if self.clock_minutes > 0 else "unlimited"
+        if self.time_mode not in {"unlimited", "realtime", "correspondence"}:
+            self.time_mode = "unlimited"
         self.clock_minutes = max(0.0, float(self.clock_minutes))
         self.clock_increment = max(0.0, float(self.clock_increment))
+        if self.time_mode == "realtime" and self.clock_minutes <= 0:
+            self.clock_minutes = 5.0
         self.move_reminder = max(0.0, float(self.move_reminder))
         self.skill_override = max(0, min(20, int(self.skill_override)))
         self.time_override = max(0.01, float(self.time_override))

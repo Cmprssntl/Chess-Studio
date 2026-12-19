@@ -98,15 +98,18 @@ chess_studio/
   game/controller.py     game state machine and engine scheduling
   game/analysis.py       Stockfish analysis service (live analysis/hints)
   game/annotate.py       move quality thresholds, TrackedMove, PGN NAG helpers
-  game/workers.py        EngineWorker, AnalysisWorker, CoachWorker, CallableWorker
+  game/clock.py          GameClock (pure Python, injectable time, restore) + format_clock
+  game/setup.py          GameSetup, TIME_MODES, TIME_CONTROLS, Lichess time_category, strength mapping
+  game/autosave.py       SavedGame JSON (config dir), annotation serialization, board validation
+  game/workers.py        EngineWorker (resigned signal), AnalysisWorker, CoachWorker (chunk), CallableWorker
   ui/main_window.py      board + FEN strip + panel + replay + clock + setup lock + startup UCI check
   ui/board_view.py       BoardWidget subclass: input lock, on-board promotion picker,
                          hint/replay arrows, piece annotation + outcome badges
   ui/collapsible.py      CollapsibleSection
-  ui/game_setup.py       GameSetupDialog (sides, FEN, time mode, clock, reminder, engine params)
+  ui/game_setup.py       Lichess-style GameSetupDialog (rule/FEN, time tabs, presets, strength, sides)
   ui/settings_dialog.py  multi-profile UCI/LLM settings + tests
   ui/toast.py            ToastBanner (auto-dismissing banner above the board)
-  ui/widgets.py          EvalBar
+  ui/widgets.py          EvalBar, ClockFace (large top/bottom board clocks)
   ui/theme.py            dark QSS
 tests/                   unittest suites
 scripts/                 Stockfish downloader (Python + sh wrapper)
@@ -118,15 +121,31 @@ scripts/                 Stockfish downloader (Python + sh wrapper)
   `AppSettings` and passed to `GameController.new_game(...)`.
 - After a game starts, sides / time control / engine parameter widgets are locked
   (`_set_setup_locked`); only starting a new game (or the menu / Ctrl+N) can change them.
-- `GameSetup.time_mode` is `realtime`, `correspondence` (no clock) or `custom`;
-  `AppSettings.time_mode` persists it (old configs with clock_minutes > 0 migrate to
-  `realtime`). Engine skill/time fields are prefilled from settings and always editable;
-  `use_profile_params` is deprecated/kept only for config compatibility.
+- `GameSetup.time_mode` is `unlimited`, `realtime` or `correspondence` (both
+  non-realtime modes are untimed; only `realtime` enables the clock).
+  `AppSettings.time_mode` persists it; legacy `custom` migrates to
+  `realtime`/`unlimited` and old configs with clock_minutes > 0 and no mode migrate
+  to `realtime`.
+- Lichess-style setup: `game/setup.py` defines `TIME_CONTROLS` (1+0 .. 30+20) and
+  `time_category()` with estimate `minutes + increment * 2/3` (<3 bullet, <8 blitz,
+  <25 rapid, else classical); `time_preset_key()` returns the tile key or `custom`.
+  Strength 1-8 maps to UCI skill 0-20 via `strength_to_skill()`; exact skill/time boxes
+  stay editable. Rules are standard chess or custom FEN.
 - Clock: `GameClock` in `game/clock.py`; controller presses the clock on every move and
   starts/stops it on new game, pause/resume, undo, replay and game over. `MainWindow`'s
   200 ms `_on_clock_tick` updates the display, handles flag-fall loss and per-move reminder.
+  The clock is rendered as two large `ClockFace` cards above/below the board; top/bottom
+  swap with board orientation (white bottom when unflipped) and the active side is green.
   Reminder uses `_show_toast(..., 3000, kind="warning", sound=True)` (beep + banner above
   the board).
+- Autosave: `SavedGame` in `game/autosave.py` is written to `<config>/autosave.json` (never
+  in the repo) by `MainWindow._save_autosave()` on `closeEvent` (and before language
+  reload). `_restore_autosave()` runs before the default `start_new_game()` on startup and
+  uses `GameController.restore_game(saved)` to rebuild the single shared `chess.Board`
+  (validated via `SavedGame.board()`), recreate engines, restore the clock without ticking
+  during downtime, emit signals, and resume/pause/finish appropriately. Invalid saves are
+  cleared and fall back to a fresh game. Annotations are serialized per move and reapplied
+  after `_sync_move_tracking()`. Clock restore uses `GameClock.restore()`.
 - Promotion is chosen directly on the board: `BoardView._make_interactive_move()` stores
   `_pending_promotion` for promotion moves, paints a vertical Q/R/B/N overlay anchored on
   the destination square, and commits on click or Q/R/B/N key. It must not be cancellable
@@ -198,8 +217,9 @@ The FEN strip is always visible above the scroll area and has a copy button.
 - New UI strings: add the key to both `lang/zh.json` and `lang/en.json`;
   `tests/test_i18n.py` enforces key parity and `tr()` literal coverage.
 - Clock/setup/LLM changes: extend `tests/test_clock.py`, `tests/test_setup.py`,
-  `tests/test_llm_engine.py`; UI setup/clock/startup/promotion/toast changes should be
-  checked in an offscreen smoke test.
+  `tests/test_llm_engine.py`; autosave changes should extend `tests/test_autosave.py`.
+  UI setup/clock/startup/promotion/toast/autosave changes should be checked in an
+  offscreen smoke test.
 - Config field/profile migration: extend `tests/test_config.py`.
 - UI changes: run the offscreen smoke test and an engine-vs-engine session
   (below). Check that live analysis starts on a new game.
@@ -229,8 +249,9 @@ PY
 
 - Undo in human-vs-engine games rewinds to the human's turn (one or two plies).
 - Undo does not refund clock time; it just resyncs the side to move.
-- Game setup presets cover standard/blitz/rapid/odds/custom; chess variants (Chess960,
-  etc.) are not implemented.
+- Game setup time presets cover Lichess bullet/blitz/rapid/classical controls; chess
+  variants (Chess960, Crazyhouse, etc.) are not implemented. Correspondence is currently
+  treated as untimed.
 - `AnalysisService` uses a second Stockfish process so analysis does not block
   the playing engine. In very fast engine-vs-engine games some evals may be
   discarded as stale; the last settled position is still analyzed.
