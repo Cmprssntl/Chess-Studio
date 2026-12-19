@@ -27,6 +27,39 @@ CONFIG_DIR = Path(
 SETTINGS_PATH = CONFIG_DIR / "settings.json"
 
 
+def user_data_dir() -> Path:
+    """Per-user writable data directory for bundled (frozen) apps."""
+    override = os.environ.get("CHESS_STUDIO_DATA_DIR")
+    if override:
+        return Path(override).expanduser()
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA")
+        root = Path(base) if base else Path.home() / "AppData" / "Local"
+    elif sys.platform == "darwin":
+        root = Path.home() / "Library" / "Application Support"
+    else:
+        base = os.environ.get("XDG_DATA_HOME")
+        root = Path(base) if base else Path.home() / ".local" / "share"
+    return root / "chess-studio"
+
+
+def engines_dir() -> Path:
+    """Directory used for downloaded engines.
+
+    Frozen builds are installed under system directories (``/opt`` on Linux,
+    an ``.app`` bundle on macOS, a temporary PyInstaller directory for
+    one-file Windows executables), so they store downloaded engines in the
+    per-user data directory instead.  Running from a source checkout keeps
+    using ``engines/`` in the repository.
+    """
+    override = os.environ.get("CHESS_STUDIO_DATA_DIR")
+    if override:
+        return Path(override).expanduser() / "engines"
+    if getattr(sys, "frozen", False):
+        return user_data_dir() / "engines"
+    return PROJECT_ROOT / "engines"
+
+
 def new_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
@@ -47,13 +80,16 @@ def find_stockfish() -> str | None:
     if found:
         return found
 
-    engine_dir = PROJECT_ROOT / "engines"
+    engine_dirs = [engines_dir()]
+    if getattr(sys, "frozen", False):
+        engine_dirs.append(Path(sys.executable).resolve().parent / "engines")
     candidates: list[Path] = []
-    if engine_dir.is_dir():
-        candidates.append(engine_dir / "stockfish")
-        candidates.append(engine_dir / "stockfish.exe")
-        for pattern in ("stockfish*", "*/stockfish*"):
-            candidates.extend(sorted(engine_dir.glob(pattern)))
+    for engine_dir in engine_dirs:
+        if engine_dir.is_dir():
+            candidates.append(engine_dir / "stockfish")
+            candidates.append(engine_dir / "stockfish.exe")
+            for pattern in ("stockfish*", "*/stockfish*"):
+                candidates.extend(sorted(engine_dir.glob(pattern)))
     for candidate in candidates:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate.resolve())

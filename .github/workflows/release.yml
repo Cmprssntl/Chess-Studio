@@ -48,30 +48,40 @@ jobs:
           python -m pip install --no-deps "chess-widgets>=0.5"
           python -m pip install pyinstaller
 
-      - name: Build application
+      - name: Build Windows executable
+        if: runner.os == 'Windows'
         shell: bash
-        run: python scripts/build_app.py
+        run: python scripts/build_app.py --onefile
 
-      - name: Package Windows archive
+      - name: Package Windows executable
         if: runner.os == 'Windows'
         shell: bash
         run: |
           VERSION="${RELEASE_TAG#v}"
-          python scripts/package_release.py \
-            --version "$VERSION" \
-            --platform windows-x64 \
-            --format zip \
-            --output release
+          mkdir -p release
+          cp "dist/Chess Studio.exe" \
+            "release/Chess-Studio-${VERSION}-windows-x64.exe"
 
-      - name: Package macOS archive
+      - name: Build macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: python scripts/build_app.py
+
+      - name: Package macOS DMG
         if: runner.os == 'macOS'
         shell: bash
         run: |
           VERSION="${RELEASE_TAG#v}"
           mkdir -p release
-          ditto -c -k --sequesterRsrc --keepParent \
-            "dist/Chess Studio.app" \
-            "release/Chess-Studio-${VERSION}-macos.zip"
+          rm -rf dmg-root
+          mkdir -p dmg-root
+          ditto "dist/Chess Studio.app" "dmg-root/Chess Studio.app"
+          ln -s /Applications dmg-root/Applications
+          hdiutil create \
+            -volname "Chess Studio" \
+            -srcfolder dmg-root \
+            -ov -format UDZO \
+            "release/Chess-Studio-${VERSION}-macos.dmg"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

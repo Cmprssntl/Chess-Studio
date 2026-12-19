@@ -4,8 +4,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from chess_studio.config import AppSettings, LLMProfile, UCIProfile
+from chess_studio import config
+from chess_studio.config import AppSettings, LLMProfile, UCIProfile, engines_dir
 
 
 class SettingsTest(unittest.TestCase):
@@ -77,6 +79,19 @@ class SettingsTest(unittest.TestCase):
             self.assertEqual(loaded.black_engine_params["reasoning"], "high")
             self.assertFalse(loaded.black_engine_params["allow_resign"])
             self.assertTrue(loaded.engine_prompt_suppressed)
+
+    def test_frozen_build_uses_user_engine_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict("os.environ", {"CHESS_STUDIO_DATA_DIR": tmp}):
+                self.assertEqual(engines_dir(), Path(tmp) / "engines")
+                with patch.object(config.sys, "frozen", True, create=True):
+                    self.assertEqual(engines_dir(), Path(tmp) / "engines")
+                    stockfish = Path(tmp) / "engines" / "stockfish"
+                    stockfish.parent.mkdir(parents=True)
+                    stockfish.write_bytes(b"stub")
+                    stockfish.chmod(0o755)
+                    with patch.object(config.shutil, "which", return_value=None):
+                        self.assertEqual(config.find_stockfish(), str(stockfish.resolve()))
 
     def test_unknown_and_wrong_types_are_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

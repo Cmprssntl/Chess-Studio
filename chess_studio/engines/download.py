@@ -11,7 +11,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from ..config import PROJECT_ROOT
+from ..config import engines_dir
 
 
 def default_asset() -> str:
@@ -38,7 +38,7 @@ def download_stockfish(
 
     Raises :class:`RuntimeError` with an actionable message on failure.
     """
-    dest = Path(dest_dir) if dest_dir is not None else PROJECT_ROOT / "engines"
+    dest = Path(dest_dir) if dest_dir is not None else engines_dir()
     version = version or os.environ.get("STOCKFISH_VERSION", "sf_19")
     asset = asset or os.environ.get("STOCKFISH_ASSET", default_asset())
     url = (
