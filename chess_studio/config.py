@@ -17,6 +17,8 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from .i18n import DEFAULT_LANGUAGE, resolve_language
+
 APP_NAME = "Chess Studio"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_DIR = Path(
@@ -146,7 +148,7 @@ class AppSettings:
     black_engine: str = "uci:uci-stockfish"
     time_limit: float = 0.8
     auto_analyse: bool = True
-    language: str = "zh"
+    language: str = DEFAULT_LANGUAGE
     show_legal_moves: bool = True
     show_annotations: bool = True
     # ---------------------------------------------------------- game setup
@@ -198,8 +200,8 @@ class AppSettings:
             self.black_engine = (
                 f"uci:{self.uci_profiles[0].id}" if self.uci_profiles else "minimax"
             )
-        if self.language not in {"zh", "en"}:
-            self.language = "zh"
+        resolved_language = resolve_language(self.language)
+        self.language = resolved_language or DEFAULT_LANGUAGE
         valid_reasoning = {"unsupported", "off", "on", "low", "high", "max"}
         for profile in self.llm_profiles:
             if profile.reasoning not in valid_reasoning:

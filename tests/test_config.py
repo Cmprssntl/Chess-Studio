@@ -166,6 +166,19 @@ if __name__ == "__main__":
 
 
 class ConfigDefaultsTest(unittest.TestCase):
+    def test_language_default_and_migration(self) -> None:
+        self.assertEqual(AppSettings().language, "zh-Hans")
+        for value, expected in (
+            ("zh", "zh-Hans"),
+            ("zh-CN", "zh-Hans"),
+            ("en-US", "en"),
+            ("not-a-language!", "zh-Hans"),
+        ):
+            settings = AppSettings()
+            settings.language = value
+            settings.ensure_defaults()
+            self.assertEqual(settings.language, expected)
+
     def test_invalid_reasoning_is_normalised(self) -> None:
         settings = AppSettings()
         settings.llm_profiles[0].reasoning = "turbo"

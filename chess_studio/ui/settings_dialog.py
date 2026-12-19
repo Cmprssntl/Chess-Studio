@@ -36,7 +36,7 @@ from ..config import (
 from ..engines.llm import LLMEngine
 from ..engines.uci import UCIEngine
 from ..game.workers import CallableWorker
-from ..i18n import LANGUAGES, tr
+from ..i18n import DEFAULT_LANGUAGE, LANGUAGES, tr
 from .theme import APP_STYLE
 
 PROVIDERS = (
@@ -87,7 +87,7 @@ class SettingsDialog(QDialog):
 
         self.language_combo = QComboBox()
         for code, name in LANGUAGES:
-            self.language_combo.addItem(name, code)
+            self.language_combo.addItem(f"{name} ({code})", code)
         index = self.language_combo.findData(self.settings.language)
         if index >= 0:
             self.language_combo.setCurrentIndex(index)
@@ -588,7 +588,7 @@ class SettingsDialog(QDialog):
             self.settings.analysis_profile = analysis_id
         if coach_id:
             self.settings.coach_profile = coach_id
-        self.settings.language = self.language_combo.currentData() or "zh"
+        self.settings.language = self.language_combo.currentData() or DEFAULT_LANGUAGE
         self.settings.stream_coach = self.stream_coach.isChecked()
         self.settings.ensure_defaults()
         self.settings.save()

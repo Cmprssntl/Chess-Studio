@@ -74,9 +74,10 @@ the heavyweight Addons/WebEngine packages unless a feature truly requires them.
 8. **One engine process per engine selection.** `UCIEngine` owns a
    `SimpleEngine` and is closed via `stop()` + background `close()` when a game
    is replaced or the app exits. Analysis uses a separate Stockfish process.
-9. **All UI strings go through `i18n.tr()`.** Add keys to both
-   `chess_studio/lang/zh.json` and `chess_studio/lang/en.json` (plain JSON, one
-   file per language). Do not hard-code user-facing English/Chinese in widgets.
+9. **All UI strings go through `i18n.tr()`.** Add keys to every
+   `chess_studio/lang/<BCP 47 tag>.json` (`zh-Hans.json` is the source/default,
+   `en.json`, `ja.json`, ...). Files are discovered automatically; keep key sets
+   identical across all languages. Do not hard-code user-facing text in widgets.
 10. **No chat spam.** The AI coach is on-demand: one concise answer is written
    into the coach view. Do not add system messages, raw `MOVE:` output, or
    automatic coach chatter.
@@ -87,8 +88,8 @@ the heavyweight Addons/WebEngine packages unless a feature truly requires them.
 chess_studio/
   app.py                 QApplication entry, icon, excepthook
   config.py              UCIProfile, LLMProfile, AppSettings, GameSetup defaults, find_stockfish()
-  i18n.py                JSON loader + tr(); strings live in lang/*.json
-  lang/                  zh.json, en.json (flat key -> text objects)
+  i18n.py                BCP 47 tag parser/resolver, JSON loader, tr()
+  lang/                  zh-Hans.json, en.json, ... (flat key -> text objects)
   engines/base.py        ChessEngine ABC, EngineResult, EngineError
   engines/uci.py         generic UCI adapter
   engines/llm.py         LLMClient (openai/ollama/anthropic, streaming, reasoning), prompts, parser, coach
@@ -237,8 +238,9 @@ The FEN strip is always visible above the scroll area and has a copy button.
 - Replay/badge changes: exercise click-to-replay on both table columns,
   prev/next/first/last, capture metadata, the `#`/`=` markers, the
   piece-corner annotation badge, and its toggle in an offscreen smoke test.
-- New UI strings: add the key to both `lang/zh.json` and `lang/en.json`;
-  `tests/test_i18n.py` enforces key parity and `tr()` literal coverage.
+- New UI strings: add the key to every `lang/<tag>.json`;
+  `tests/test_i18n.py` enforces key parity across all languages and `tr()`
+  literal coverage. New language files are auto-discovered (BCP 47 filename).
 - Clock/setup/LLM changes: extend `tests/test_clock.py`, `tests/test_setup.py`,
   `tests/test_llm_engine.py`; autosave changes should extend `tests/test_autosave.py`.
   UI setup/clock/startup/promotion/toast/autosave changes should be checked in an

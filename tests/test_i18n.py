@@ -7,10 +7,14 @@ from pathlib import Path
 
 from chess_studio import config
 from chess_studio.i18n import (
+    DEFAULT_LANGUAGE,
     LANG_DIR,
     LANGUAGES,
     TRANSLATIONS,
+    available_language_tags,
     current_language,
+    normalize_language_tag,
+    resolve_language,
     set_language,
     tr,
 )
@@ -18,7 +22,7 @@ from chess_studio.i18n import (
 
 class I18nTest(unittest.TestCase):
     def tearDown(self) -> None:
-        set_language("zh")
+        set_language("zh-Hans")
 
     def test_language_files_match_loaded_translations(self) -> None:
         self.assertEqual(
@@ -32,16 +36,52 @@ class I18nTest(unittest.TestCase):
             self.assertEqual(set(data), set(TRANSLATIONS[code]))
 
     def test_languages_have_the_same_keys(self) -> None:
-        zh = set(TRANSLATIONS["zh"])
-        en = set(TRANSLATIONS["en"])
-        self.assertEqual(zh - en, set())
-        self.assertEqual(en - zh, set())
+        source = set(TRANSLATIONS[DEFAULT_LANGUAGE])
+        for tag in TRANSLATIONS:
+            with self.subTest(language=tag):
+                self.assertEqual(source - set(TRANSLATIONS[tag]), set())
+                self.assertEqual(set(TRANSLATIONS[tag]) - source, set())
+
+    def test_bcp47_normalisation_and_resolution(self) -> None:
+        self.assertEqual(normalize_language_tag("ZH_hans"), "zh-Hans")
+        self.assertEqual(normalize_language_tag("en_us"), "en-US")
+        self.assertEqual(normalize_language_tag("pt-br"), "pt-BR")
+        self.assertIsNone(normalize_language_tag("not a tag!"))
+        self.assertIsNone(normalize_language_tag(""))
+        self.assertEqual(resolve_language("zh"), "zh-Hans")
+        self.assertEqual(resolve_language("zh-CN"), "zh-Hans")
+        self.assertEqual(resolve_language("en-US"), "en")
+        self.assertEqual(resolve_language("zh-Hans-CN"), "zh-Hans")
+        self.assertEqual(resolve_language("zh-TW"), "zh-Hant")
+        self.assertEqual(resolve_language("zh_Hant_TW"), "zh-Hant")
+        self.assertEqual(resolve_language("ja-JP"), "ja")
+        self.assertEqual(resolve_language("fr_FR"), "fr")
+        self.assertEqual(resolve_language("de-DE-1996"), "de")
+        self.assertIsNone(resolve_language("xx-YY"))
+
+    def test_every_language_file_is_selectable(self) -> None:
+        self.assertGreaterEqual(len(TRANSLATIONS), 10)
+        self.assertEqual(
+            set(available_language_tags()), set(TRANSLATIONS)
+        )
+        for tag in TRANSLATIONS:
+            with self.subTest(tag=tag):
+                set_language(tag)
+                self.assertEqual(current_language(), tag)
+                self.assertEqual(
+                    tr("button.start_game"),
+                    TRANSLATIONS[tag]["button.start_game"],
+                )
+        for tag in LANGUAGES:
+            path = LANG_DIR / f"{tag[0]}.json"
+            self.assertTrue(path.is_file(), f"missing {path}")
+            self.assertIsNotNone(normalize_language_tag(path.stem))
 
     def test_switch_language(self) -> None:
         set_language("en")
         self.assertEqual(current_language(), "en")
         self.assertEqual(tr("button.start_game"), "New game")
-        set_language("zh")
+        set_language("zh-Hans")
         self.assertEqual(tr("button.start_game"), "开始新对局")
 
     def test_every_literal_key_is_translated(self) -> None:
@@ -61,12 +101,12 @@ class I18nTest(unittest.TestCase):
                 first = node.args[0]
                 if isinstance(first, ast.Constant) and isinstance(first.value, str):
                     used.add(first.value)
-        for language in ("zh", "en"):
+        for language in TRANSLATIONS:
             missing = sorted(used - set(TRANSLATIONS[language]))
             self.assertEqual(missing, [], f"{language} is missing {missing}")
 
     def test_formatting(self) -> None:
-        set_language("zh")
+        set_language("zh-Hans")
         self.assertIn("15", tr("error.profile_missing", id="15"))
         set_language("en")
         self.assertEqual(tr("side.white"), "White")
