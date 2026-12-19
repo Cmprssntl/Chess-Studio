@@ -150,17 +150,20 @@ class AppSettings:
     show_legal_moves: bool = True
     show_annotations: bool = True
     # ---------------------------------------------------------- game setup
-    # Time definition: unlimited | realtime | correspondence (no limit)
-    time_mode: str = "unlimited"
+    # Game mode: realtime | correspondence (untimed, default)
+    time_mode: str = "correspondence"
     clock_minutes: float = 0.0
     clock_increment: float = 0.0
     move_reminder: float = 0.0
     start_fen: str = ""
-    setup_preset: str = "custom"
+    setup_preset: str = "10+0"
     # Deprecated: game setup now always offers editable override fields.
     use_profile_params: bool = True
-    skill_override: int = 12
+    skill_override: int = 20
     time_override: float = 0.8
+    depth_override: int = 0
+    reasoning_override: str = "unsupported"
+    allow_resign_override: bool = True
     # ------------------------------------------------------------- llm/coach
     stream_coach: bool = False
     # The startup "no UCI engine" prompt is never shown again once the user
@@ -200,16 +203,23 @@ class AppSettings:
                 profile.reasoning = "unsupported"
         if self.time_mode == "custom":
             # Migration from the earlier realtime/correspondence/custom UI.
-            self.time_mode = "realtime" if self.clock_minutes > 0 else "unlimited"
-        if self.time_mode not in {"unlimited", "realtime", "correspondence"}:
-            self.time_mode = "unlimited"
+            self.time_mode = "realtime" if self.clock_minutes > 0 else "correspondence"
+        if self.time_mode == "unlimited":
+            self.time_mode = "correspondence"
+        if self.time_mode not in {"realtime", "correspondence"}:
+            self.time_mode = "correspondence"
         self.clock_minutes = max(0.0, float(self.clock_minutes))
         self.clock_increment = max(0.0, float(self.clock_increment))
         if self.time_mode == "realtime" and self.clock_minutes <= 0:
-            self.clock_minutes = 5.0
+            self.clock_minutes = 10.0
+            self.clock_increment = 0.0
         self.move_reminder = max(0.0, float(self.move_reminder))
         self.skill_override = max(0, min(20, int(self.skill_override)))
         self.time_override = max(0.01, float(self.time_override))
+        self.depth_override = max(0, min(60, int(self.depth_override)))
+        if self.reasoning_override not in valid_reasoning:
+            self.reasoning_override = "unsupported"
+        self.allow_resign_override = bool(self.allow_resign_override)
         self.engine_prompt_suppressed = bool(self.engine_prompt_suppressed)
 
     # ------------------------------------------------------------------ I/O

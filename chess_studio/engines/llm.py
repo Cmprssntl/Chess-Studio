@@ -535,6 +535,7 @@ class LLMEngine(ChessEngine):
         *,
         seed: int | None = None,
         context_provider: Callable[[], str] | None = None,
+        skill_level: int | None = None,
     ) -> None:
         self.profile = profile
         self.id = f"llm:{profile.id}"
@@ -542,6 +543,9 @@ class LLMEngine(ChessEngine):
         self.client = LLMClient(profile)
         self._rng = random.Random(seed)
         self.context_provider = context_provider
+        self.skill_level = (
+            None if skill_level is None else max(0, min(20, int(skill_level)))
+        )
 
     def _context(self) -> str:
         if self.context_provider is None:
@@ -553,6 +557,8 @@ class LLMEngine(ChessEngine):
 
     def _system_prompt(self) -> str:
         text = tr("prompt.move_system")
+        if self.skill_level is not None:
+            text = f"{text}\n{tr('prompt.skill_level', skill=self.skill_level)}"
         if self.profile.allow_resign:
             text = f"{text}\n{tr('prompt.move_resign')}"
         return text

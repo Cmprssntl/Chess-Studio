@@ -99,14 +99,16 @@ chess_studio/
   game/analysis.py       Stockfish analysis service (live analysis/hints)
   game/annotate.py       move quality thresholds, TrackedMove, PGN NAG helpers
   game/clock.py          GameClock (pure Python, injectable time, restore) + format_clock
-  game/setup.py          GameSetup, TIME_MODES, TIME_CONTROLS, Lichess time_category, strength mapping
+  game/setup.py          GameSetup, TIME_MODES (realtime/correspondence), TIME_CONTROLS,
+                         time_category, default_reminder, normalize_time_mode
   game/autosave.py       SavedGame JSON (config dir), annotation serialization, board validation
   game/workers.py        EngineWorker (resigned signal), AnalysisWorker, CoachWorker (chunk), CallableWorker
   ui/main_window.py      board + FEN strip + panel + replay + clock + setup lock + startup UCI check
   ui/board_view.py       BoardWidget subclass: input lock, on-board promotion picker,
                          hint/replay arrows, piece annotation + outcome badges
   ui/collapsible.py      CollapsibleSection
-  ui/game_setup.py       Lichess-style GameSetupDialog (rule/FEN, time tabs, presets, strength, sides)
+  ui/game_setup.py       conditional GameSetupDialog (rule/FEN, sides, UCI/LLM params,
+                         realtime type/clock/reminder)
   ui/settings_dialog.py  multi-profile UCI/LLM settings + tests
   ui/toast.py            ToastBanner (auto-dismissing banner above the board)
   ui/widgets.py          EvalBar, ClockFace (large top/bottom board clocks)
@@ -119,18 +121,31 @@ scripts/                 Stockfish downloader (Python + sh wrapper)
 
 - `MainWindow.open_new_game_dialog()` opens `GameSetupDialog`; `GameSetup` is applied to
   `AppSettings` and passed to `GameController.new_game(...)`.
-- After a game starts, sides / time control / engine parameter widgets are locked
-  (`_set_setup_locked`); only starting a new game (or the menu / Ctrl+N) can change them.
-- `GameSetup.time_mode` is `unlimited`, `realtime` or `correspondence` (both
-  non-realtime modes are untimed; only `realtime` enables the clock).
-  `AppSettings.time_mode` persists it; legacy `custom` migrates to
-  `realtime`/`unlimited` and old configs with clock_minutes > 0 and no mode migrate
-  to `realtime`.
-- Lichess-style setup: `game/setup.py` defines `TIME_CONTROLS` (1+0 .. 30+20) and
-  `time_category()` with estimate `minutes + increment * 2/3` (<3 bullet, <8 blitz,
-  <25 rapid, else classical); `time_preset_key()` returns the tile key or `custom`.
-  Strength 1-8 maps to UCI skill 0-20 via `strength_to_skill()`; exact skill/time boxes
-  stay editable. Rules are standard chess or custom FEN.
+- The right sidebar no longer has editable white/black engine combos or per-move time
+  spin; it shows a read-only `game_info_label` card (white/black, time control, engine
+  params) built by `_update_game_info()`. Configuration changes happen only through
+  `GameSetupDialog`; after a game starts `_set_setup_locked` marks it locked.
+- A human resign button lives in the Game section (`resign_button`); it is enabled only
+  when a human side exists, the game is not over and replay is not active.
+- `GameSetup.time_mode` is `realtime` or `correspondence` (default correspondence;
+  legacy `unlimited`/`custom`/unknown values migrate to correspondence or realtime
+  when they carried a clock > 0). Only `realtime` enables the clock.
+- Conditional setup dialog:
+  - rule dropdown: standard chess or custom board; custom shows the FEN row;
+  - sides: white/black engine combos;
+  - engine params shown only when a side is UCI or LLM: skill level (UCI skill and LLM
+    strength prompt), UCI-only depth and per-move search time, LLM-only reasoning level
+    and allow-resign checkbox; defaults are loaded from the selected profiles;
+  - game mode realtime/correspondence; in realtime a type dropdown lists Lichess
+    controls `1+0 .. 30+20` plus custom (default rapid `10+0`). Selecting a preset fills
+    minutes/increment and the reminder default (bullet 5s, blitz 10s, rapid 30s,
+    classical 60s); selecting custom leaves them untouched. 0 disables the reminder.
+  - `time_category()` uses estimate `minutes + increment * 2/3` (<3 bullet, <8 blitz,
+    <25 rapid, else classical). `TIME_MODES` has only two entries now.
+  - Per-game overrides: `override_skill/time/depth/reasoning/allow_resign` on `GameSetup`,
+    `GameController` and `SavedGame`; applied in `engines/registry.create_engine()` via
+    profile copies so stored profiles are never mutated. `LLMEngine` receives
+    `skill_level` and adds `prompt.skill_level` to its system prompt.
 - Clock: `GameClock` in `game/clock.py`; controller presses the clock on every move and
   starts/stops it on new game, pause/resume, undo, replay and game over. `MainWindow`'s
   200 ms `_on_clock_tick` updates the display, handles flag-fall loss and per-move reminder.
@@ -145,7 +160,8 @@ scripts/                 Stockfish downloader (Python + sh wrapper)
   (validated via `SavedGame.board()`), recreate engines, restore the clock without ticking
   during downtime, emit signals, and resume/pause/finish appropriately. Invalid saves are
   cleared and fall back to a fresh game. Annotations are serialized per move and reapplied
-  after `_sync_move_tracking()`. Clock restore uses `GameClock.restore()`.
+  after `_sync_move_tracking()`. Clock restore uses `GameClock.restore()`. Overrides
+  (`override_skill/time/depth/reasoning/allow_resign`) are serialized and restored too.
 - Promotion is chosen directly on the board: `BoardView._make_interactive_move()` stores
   `_pending_promotion` for promotion moves, paints a vertical Q/R/B/N overlay anchored on
   the destination square, and commits on click or Q/R/B/N key. It must not be cancellable
@@ -233,11 +249,12 @@ from chess_studio.config import AppSettings
 from chess_studio.ui.main_window import MainWindow
 app = QApplication([])
 w = MainWindow(AppSettings.load())
-w.white_combo.setCurrentIndex(w.white_combo.findData("minimax"))
-w.black_combo.setCurrentIndex(w.black_combo.findData("random"))
-w.time_spin.setValue(0.05)
-w.start_new_game()
+from chess_studio.game.setup import GameSetup
 from PySide6.QtCore import QTimer
+w.start_new_game(GameSetup(
+    white_engine="minimax", black_engine="random",
+    time_limit=0.05, time_mode="correspondence",
+))
 QTimer.singleShot(2000, app.quit)
 app.exec()
 print("plies:", len(w.board.move_stack))

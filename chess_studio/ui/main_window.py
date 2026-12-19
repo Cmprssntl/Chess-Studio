@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -41,7 +40,6 @@ from ..engines.download import download_stockfish
 from ..engines.llm import LLMCoach
 from ..engines.registry import (
     engine_name,
-    engine_options,
     find_option,
 )
 from ..game.analysis import AnalysisService
@@ -295,33 +293,24 @@ class MainWindow(QMainWindow):
         return combo
 
     def _build_game_section(self, section: CollapsibleSection) -> None:
-        row1 = QHBoxLayout()
-        row1.addWidget(QLabel(tr("label.white")))
-        self.white_combo = self._make_combo()
-        row1.addWidget(self.white_combo, 1)
-        row1.addSpacing(8)
-        row1.addWidget(QLabel(tr("label.black")))
-        self.black_combo = self._make_combo()
-        row1.addWidget(self.black_combo, 1)
-        section.body.addLayout(row1)
+        self.game_info_label = QLabel("")
+        self.game_info_label.setWordWrap(True)
+        self.game_info_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.game_info_label.setStyleSheet(
+            "color:#cfd4df; background-color:#1c1f26;"
+            "border:1px solid #2a2f3a; border-radius:8px; padding:10px;"
+        )
+        section.body.addWidget(self.game_info_label)
 
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel(tr("label.time_per_move")))
-        self.time_spin = QDoubleSpinBox()
-        self.time_spin.setRange(0.05, 30.0)
-        self.time_spin.setSingleStep(0.1)
-        self.time_spin.setDecimals(2)
-        self.time_spin.setSuffix(f" {tr('common.seconds')}")
-        self.time_spin.setValue(self.settings.time_limit)
-        row2.addWidget(self.time_spin)
-        row2.addStretch(1)
         self.start_button = QPushButton(tr("button.start_game"))
         self.start_button.setObjectName("Primary")
         self.start_button.clicked.connect(self.open_new_game_dialog)
-        row2.addWidget(self.start_button)
-        section.body.addLayout(row2)
+        section.body.addWidget(self.start_button)
 
         buttons = QHBoxLayout()
+        buttons.setSpacing(6)
         self.flip_button = QPushButton(tr("button.flip_board"))
         self.flip_button.clicked.connect(self.flip_board)
         self.undo_button = QPushButton(tr("button.undo"))
@@ -330,11 +319,15 @@ class MainWindow(QMainWindow):
         self.hint_button.clicked.connect(self.request_hint)
         self.pause_button = QPushButton(tr("button.pause_engines"))
         self.pause_button.clicked.connect(self._toggle_pause)
+        self.resign_button = QPushButton(tr("button.resign"))
+        self.resign_button.setObjectName("Danger")
+        self.resign_button.clicked.connect(self.resign)
         for button in (
             self.flip_button,
             self.undo_button,
             self.hint_button,
             self.pause_button,
+            self.resign_button,
         ):
             buttons.addWidget(button)
         section.body.addLayout(buttons)
@@ -344,12 +337,6 @@ class MainWindow(QMainWindow):
         self.engine_note.setStyleSheet("color:#8b93a5;")
         section.body.addWidget(self.engine_note)
 
-        self.clock_info = QLabel("")
-        self.clock_info.setStyleSheet("color:#8b93a5;")
-        section.body.addWidget(self.clock_info)
-
-        self.white_combo.currentIndexChanged.connect(self._on_game_engine_changed)
-        self.black_combo.currentIndexChanged.connect(self._on_game_engine_changed)
 
     def _build_analysis_section(self, section: CollapsibleSection) -> None:
         top = QHBoxLayout()
@@ -506,13 +493,9 @@ class MainWindow(QMainWindow):
         copy_pgn.clicked.connect(self.copy_pgn)
         save_pgn = QPushButton(tr("button.save_pgn"))
         save_pgn.clicked.connect(self.save_pgn)
-        self.resign_button = QPushButton(tr("button.resign"))
-        self.resign_button.setObjectName("Danger")
-        self.resign_button.clicked.connect(self.resign)
         row.addWidget(copy_pgn)
         row.addWidget(save_pgn)
         row.addStretch(1)
-        row.addWidget(self.resign_button)
         section.body.addLayout(row)
 
     def _build_menu(self) -> None:
@@ -574,31 +557,9 @@ class MainWindow(QMainWindow):
 
     # --------------------------------------------------------------- combos
     def _refresh_all_combos(self) -> None:
-        self._refresh_game_combos()
         self._refresh_analysis_profiles()
         self._refresh_coach_profiles()
-
-    def _refresh_game_combos(self) -> None:
-        self._loading_combos = True
-        try:
-            options = engine_options(self.settings)
-            for combo, wanted in (
-                (self.white_combo, self.settings.white_engine),
-                (self.black_combo, self.settings.black_engine),
-            ):
-                current = combo.currentData() or wanted
-                combo.clear()
-                for option in options:
-                    combo.addItem(option.name, option.id)
-                index = combo.findData(current)
-                if index < 0:
-                    index = combo.findData(wanted)
-                if index < 0 and options:
-                    index = 0
-                if index >= 0:
-                    combo.setCurrentIndex(index)
-        finally:
-            self._loading_combos = False
+        self._update_game_info()
 
     def _refresh_analysis_profiles(self) -> None:
         self._loading_combos = True
@@ -681,7 +642,7 @@ class MainWindow(QMainWindow):
             white = "human"
         if find_option(self.settings, black) is None:
             black = "human"
-        mode = saved.time_mode if saved.time_mode in TIME_MODES else "unlimited"
+        mode = saved.time_mode if saved.time_mode in TIME_MODES else "correspondence"
         realtime = mode == "realtime"
         self.settings.white_engine = white
         self.settings.black_engine = black
@@ -700,19 +661,28 @@ class MainWindow(QMainWindow):
             else saved.start_fen
         )
         self.settings.use_profile_params = (
-            saved.override_skill is None and saved.override_time is None
+            saved.override_skill is None
+            and saved.override_time is None
+            and saved.override_depth is None
+            and saved.override_reasoning is None
+            and saved.override_allow_resign is None
         )
         if saved.override_skill is not None:
             self.settings.skill_override = saved.override_skill
         if saved.override_time is not None:
             self.settings.time_override = saved.override_time
+        if saved.override_depth is not None:
+            self.settings.depth_override = saved.override_depth
+        if saved.override_reasoning is not None:
+            self.settings.reasoning_override = saved.override_reasoning
+        if saved.override_allow_resign is not None:
+            self.settings.allow_resign_override = saved.override_allow_resign
         self.settings.setup_preset = (
             time_preset_key(saved.clock_minutes, saved.clock_increment)
             if realtime
             else "custom"
         )
         self._refresh_all_combos()
-        self.time_spin.setValue(self.settings.time_limit)
 
         self._latest_analysis = None
         self._analysis_fen = None
@@ -745,7 +715,9 @@ class MainWindow(QMainWindow):
         self._set_setup_locked(True)
         self._update_board_outcome_badge(self.board)
         self._update_engine_note()
+        self._update_game_info()
         self._update_clock_display()
+        self._update_resign_button()
         self.statusBar().showMessage(tr("status.game_restored"), 5000)
         return True
 
@@ -781,6 +753,9 @@ class MainWindow(QMainWindow):
             time_limit=self.settings.time_limit,
             override_skill=self.controller.skill_level,
             override_time=self.controller.override_time,
+            override_depth=self.controller.override_depth,
+            override_reasoning=self.controller.override_reasoning,
+            override_allow_resign=self.controller.override_allow_resign,
             game_over_text=self._game_over_text,
             flipped=self.board_view.flipped,
             annotations=[
@@ -792,19 +767,22 @@ class MainWindow(QMainWindow):
         mode = (
             self.settings.time_mode
             if self.settings.time_mode in TIME_MODES
-            else "unlimited"
+            else "correspondence"
         )
         return GameSetup(
-            white_engine=self.white_combo.currentData() or "human",
-            black_engine=self.black_combo.currentData() or "human",
-            time_limit=self.time_spin.value(),
+            white_engine=self.settings.white_engine or "human",
+            black_engine=self.settings.black_engine or "human",
+            time_limit=self.settings.time_limit,
             time_mode=mode,
             clock_minutes=self.settings.clock_minutes,
             clock_increment=self.settings.clock_increment,
             move_reminder=self.settings.move_reminder,
             start_fen=self.settings.start_fen,
             override_skill=self.settings.skill_override,
-            override_time=self.time_spin.value(),
+            override_time=self.settings.time_override,
+            override_depth=self.settings.depth_override,
+            override_reasoning=self.settings.reasoning_override,
+            override_allow_resign=self.settings.allow_resign_override,
         )
 
     def open_new_game_dialog(self) -> None:
@@ -815,24 +793,11 @@ class MainWindow(QMainWindow):
             return
         self.start_new_game(dialog.setup())
 
-    def _apply_setup_to_controls(self, setup: GameSetup) -> None:
-        self._loading_combos = True
-        try:
-            for combo, engine_id in (
-                (self.white_combo, setup.white_engine),
-                (self.black_combo, setup.black_engine),
-            ):
-                index = combo.findData(engine_id)
-                if index >= 0:
-                    combo.setCurrentIndex(index)
-        finally:
-            self._loading_combos = False
-        self.time_spin.setValue(setup.time_limit)
-
     def _set_setup_locked(self, locked: bool) -> None:
+        # The sidebar only shows a read-only summary; configuration changes
+        # happen exclusively through the new-game dialog.
         self._setup_locked = locked
-        for widget in (self.white_combo, self.black_combo, self.time_spin):
-            widget.setEnabled(not locked)
+        self._update_game_info()
         if locked:
             self.engine_status.setText(tr("status.locked"))
         else:
@@ -843,15 +808,13 @@ class MainWindow(QMainWindow):
             self._exit_replay(resume=False, refresh=False)
         if setup is None:
             setup = self._setup_from_controls()
-        else:
-            self._apply_setup_to_controls(setup)
         white = setup.white_engine or "human"
         black = setup.black_engine or "human"
         if find_option(self.settings, white) is None:
             white = "human"
         if find_option(self.settings, black) is None:
             black = "human"
-        mode = setup.time_mode if setup.time_mode in TIME_MODES else "unlimited"
+        mode = setup.time_mode if setup.time_mode in TIME_MODES else "correspondence"
         realtime = mode == "realtime"
         effective_minutes = max(0.0, setup.clock_minutes) if realtime else 0.0
         effective_increment = max(0.0, setup.clock_increment) if realtime else 0.0
@@ -864,14 +827,26 @@ class MainWindow(QMainWindow):
         self.settings.move_reminder = max(0.0, setup.move_reminder)
         self.settings.start_fen = setup.start_fen.strip()
         self.settings.use_profile_params = (
-            setup.override_skill is None and setup.override_time is None
+            setup.override_skill is None
+            and setup.override_time is None
+            and setup.override_depth is None
+            and setup.override_reasoning is None
+            and setup.override_allow_resign is None
         )
         if setup.override_skill is not None:
             self.settings.skill_override = setup.override_skill
         if setup.override_time is not None:
             self.settings.time_override = setup.override_time
-        self.settings.setup_preset = time_preset_key(
-            effective_minutes, effective_increment
+        if setup.override_depth is not None:
+            self.settings.depth_override = setup.override_depth
+        if setup.override_reasoning is not None:
+            self.settings.reasoning_override = setup.override_reasoning
+        if setup.override_allow_resign is not None:
+            self.settings.allow_resign_override = setup.override_allow_resign
+        self.settings.setup_preset = (
+            time_preset_key(effective_minutes, effective_increment)
+            if realtime
+            else "custom"
         )
         self.settings.auto_analyse = self.auto_analyse.isChecked()
         self.settings.save()
@@ -905,6 +880,9 @@ class MainWindow(QMainWindow):
             start_fen,
             override_time=setup.override_time,
             override_skill=setup.override_skill,
+            override_depth=setup.override_depth,
+            override_reasoning=setup.override_reasoning,
+            override_allow_resign=setup.override_allow_resign,
             clock_minutes=effective_minutes,
             clock_increment=effective_increment,
         )
@@ -912,7 +890,9 @@ class MainWindow(QMainWindow):
         self.eval_bar.set_flipped(self.board_view.flipped)
         self._update_board_outcome_badge(self.board)
         self._update_engine_note()
+        self._update_game_info()
         self._update_clock_display()
+        self._update_resign_button()
         self.statusBar().showMessage(
             tr(
                 "status.new_game",
@@ -951,15 +931,7 @@ class MainWindow(QMainWindow):
         if not clock.enabled:
             self.top_clock_face.hide()
             self.bottom_clock_face.hide()
-            self.clock_info.setText(tr("status.no_clock"))
             return
-        self.clock_info.setText(
-            tr(
-                "status.clock_info",
-                minutes=clock.minutes,
-                increment=clock.increment,
-            )
-        )
         # Top/bottom follow the board orientation (as in Lichess).
         top_color = chess.WHITE if self.board_view.flipped else chess.BLACK
         bottom_color = not top_color
@@ -1030,6 +1002,7 @@ class MainWindow(QMainWindow):
             self.undo_button.setEnabled(bool(self.board.move_stack))
             self.hint_button.setEnabled(not finished)
             self.pause_button.setEnabled(not finished)
+        self._update_resign_button()
 
     def _board_at_ply(self, ply: int) -> chess.Board:
         replay = self.board.root().copy(stack=False)
@@ -1236,18 +1209,6 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(tr("status.replay_exit"), 4000)
         self._replay_was_paused = False
 
-    def _on_game_engine_changed(self, _index: int) -> None:
-        if self._loading_combos:
-            return
-        white = self.white_combo.currentData()
-        black = self.black_combo.currentData()
-        if white:
-            self.settings.white_engine = white
-        if black:
-            self.settings.black_engine = black
-        self.settings.save()
-        self._update_engine_note()
-
     def _on_paused_changed(self, paused: bool) -> None:
         self.pause_button.setText(
             tr("button.resume_engines") if paused else tr("button.pause_engines")
@@ -1373,12 +1334,25 @@ class MainWindow(QMainWindow):
             return
         self.statusBar().showMessage(f"{tr('common.saved')}: {filename}", 5000)
 
+    def _update_resign_button(self) -> None:
+        if not hasattr(self, "resign_button"):
+            return
+        has_human = any(
+            eid == "human" for eid in self.controller.players.values()
+        )
+        finished = self._game_finished or self.board.is_game_over()
+        self.resign_button.setEnabled(
+            has_human and not finished and not self._replay_active
+        )
+
     def resign(self) -> None:
-        if self._replay_active:
+        if self._replay_active or self._game_finished or self.board.is_game_over():
             return
         human_sides = [
             color for color, eid in self.controller.players.items() if eid == "human"
         ]
+        if not human_sides:
+            return
         color = human_sides[0] if len(human_sides) == 1 else self.board.turn
         side = tr("side.white") if color == chess.WHITE else tr("side.black")
         box = QMessageBox(self)
@@ -1440,6 +1414,7 @@ class MainWindow(QMainWindow):
         self._update_engine_note()
         self._update_board_outcome_badge(board)
         self._update_clock_display()
+        self._update_resign_button()
         if self._game_finished and self._game_over_text:
             self.turn_label.setText(self._game_over_text)
 
@@ -1466,6 +1441,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(tr("status.game_over", text=text), 10000)
         self.analysis_status.setText(tr("status.analysis_disabled"))
         self._update_clock_display()
+        self._update_resign_button()
 
     def _on_thinking_changed(self, active: bool, text: str) -> None:
         self.thinking_label.setText(text)
@@ -1829,6 +1805,7 @@ class MainWindow(QMainWindow):
         self.controller.refresh_settings(self.settings)
         self._update_engine_note()
         self._set_setup_locked(self._setup_locked)
+        self._update_game_info()
         # Do not start a new game automatically; just announce the install.
         done_text = tr("startup.download_done", path=path)
         self._show_toast(done_text, 5000, kind="success")
@@ -1864,7 +1841,6 @@ class MainWindow(QMainWindow):
         self.controller.refresh_settings(self.settings)
         self.analysis_service.reconfigure(self.settings)
         self.hint_service.reconfigure(self.settings)
-        self.time_spin.setValue(self.settings.time_limit)
         self.auto_analyse.setChecked(self.settings.auto_analyse)
         self.show_annotations.setChecked(self.settings.show_annotations)
         self.annotation_label.setVisible(self.settings.show_annotations)
@@ -1872,6 +1848,7 @@ class MainWindow(QMainWindow):
         self._refresh_all_combos()
         self._set_setup_locked(self._setup_locked)
         self._update_engine_note()
+        self._update_game_info()
         self._update_clock_display()
         self.statusBar().showMessage(tr("settings.saved"), 4000)
         self.request_analysis()
@@ -1951,27 +1928,99 @@ class MainWindow(QMainWindow):
             self._syncing_move_table = False
         self._update_replay_controls()
 
-    def _update_engine_note(self) -> None:
-        white = self.white_combo.currentData()
-        black = self.black_combo.currentData()
-        notes: list[str] = []
-        missing = False
-        for side, eid in (
-            (tr("side.white"), white),
-            (tr("side.black"), black),
-        ):
-            if not eid or eid == "human":
-                continue
-            notes.append(
-                tr("status.engine_note", side=side, name=engine_name(self.settings, eid))
+    def _engine_params_summary(self, white: str, black: str) -> list[str]:
+        parts: list[str] = []
+        has_engine = any(
+            eid not in {"", "human", "minimax", "greedy", "random"}
+            for eid in (white, black)
+        )
+        if not has_engine:
+            return parts
+        skill = self.controller.skill_level
+        if skill is not None:
+            parts.append(tr("game_info.skill", skill=skill))
+        has_uci = any(eid.startswith("uci:") for eid in (white, black))
+        has_llm = any(eid.startswith("llm:") for eid in (white, black))
+        if has_uci:
+            depth = self.controller.override_depth
+            if depth:
+                parts.append(tr("game_info.depth", depth=depth))
+            seconds = self.controller.override_time
+            if seconds is not None:
+                parts.append(
+                    tr("game_info.time_per_move", seconds=f"{seconds:g}")
+                )
+        if has_llm:
+            reasoning = self.controller.override_reasoning
+            if reasoning:
+                parts.append(
+                    tr(
+                        "game_info.reasoning",
+                        reasoning=tr(f"reasoning.{reasoning}"),
+                    )
+                )
+            resign = self.controller.override_allow_resign
+            if resign is not None:
+                parts.append(
+                    tr("game_info.resign_on")
+                    if resign
+                    else tr("game_info.resign_off")
+                )
+        return parts
+
+    def _update_game_info(self) -> None:
+        if not hasattr(self, "game_info_label"):
+            return
+        white = self.controller.players.get(
+            chess.WHITE, self.settings.white_engine
+        )
+        black = self.controller.players.get(
+            chess.BLACK, self.settings.black_engine
+        )
+        lines = [
+            tr(
+                "game_info.matchup",
+                white=engine_name(self.settings, white),
+                black=engine_name(self.settings, black),
             )
+        ]
+        clock = self.controller.clock
+        if clock.enabled:
+            time_text = tr(
+                "game_info.time_clock",
+                minutes=clock.minutes,
+                increment=clock.increment,
+            )
+        elif self.settings.time_mode == "realtime":
+            time_text = tr("game_info.time_untimed")
+        else:
+            time_text = tr("game_info.time_untimed")
+        lines.append(tr("game_info.time", time=time_text))
+        params = self._engine_params_summary(white, black)
+        if params:
+            lines.append(
+                tr(
+                    "game_info.params",
+                    params=" · ".join(params),
+                )
+            )
+        self.game_info_label.setText("\n".join(lines))
+
+    def _update_engine_note(self) -> None:
+        white = self.controller.players.get(
+            chess.WHITE, self.settings.white_engine
+        )
+        black = self.controller.players.get(
+            chess.BLACK, self.settings.black_engine
+        )
+        missing = False
+        for eid in (white, black):
             if eid.startswith("uci:"):
                 profile = self.settings.uci_profile(eid.split(":", 1)[1])
                 if profile is not None and not profile.resolved_path():
                     missing = True
-        if missing:
-            notes.append(tr("status.engine_missing"))
-        self.engine_note.setText("　".join(notes))
+        self.engine_note.setText(tr("status.engine_missing") if missing else "")
+        self.engine_note.setVisible(missing)
         if self._download_worker is not None:
             self.engine_status.setText(tr("startup.downloading"))
         elif self._setup_locked and not self.engine_status.text():

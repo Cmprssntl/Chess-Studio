@@ -49,6 +49,24 @@ class BuiltinEngineTest(unittest.TestCase):
         with self.assertRaises(EngineUnavailable):
             create_engine("llm:missing", settings)
 
+    def test_uci_game_overrides_do_not_mutate_profile(self) -> None:
+        settings = AppSettings()
+        profile = settings.uci_profiles[0]
+        engine = create_engine(
+            f"uci:{profile.id}",
+            settings,
+            time_limit=0.2,
+            skill_level=5,
+            depth=7,
+        )
+        self.assertIsNotNone(engine)
+        assert engine is not None
+        self.assertAlmostEqual(engine.time_limit, 0.2)
+        self.assertEqual(engine.skill_level, 5)
+        self.assertEqual(engine.depth, 7)
+        self.assertEqual(profile.skill_level, 20)
+        self.assertEqual(profile.depth, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

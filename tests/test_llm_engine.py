@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import chess
 
-from chess_studio.config import LLMProfile
+from chess_studio.config import AppSettings, LLMProfile
 from chess_studio.engines.base import EngineError, EngineResigned
 from chess_studio.engines.llm import (
     LLMClient,
@@ -16,6 +16,7 @@ from chess_studio.engines.llm import (
     is_resign_answer,
     reasoning_params,
 )
+from chess_studio.engines.registry import create_engine
 from chess_studio.i18n import set_language
 
 
@@ -194,6 +195,42 @@ class LLMEngineTest(unittest.TestCase):
         self.assertEqual(
             _Handler.requests[0]["payload"].get("reasoning_effort"), "high"
         )
+
+    def test_skill_level_is_sent_to_llm(self) -> None:
+        engine = LLMEngine(self.profile(), skill_level=17)
+        engine.best_move(chess.Board(), time_limit=0.1)
+        system = _Handler.requests[0]["payload"]["messages"][0]["content"]
+        self.assertIn("17/20", system)
+
+    def test_game_overrides_do_not_mutate_profile(self) -> None:
+        settings = AppSettings()
+        profile = settings.llm_profiles[0]
+        profile.provider = "openai"
+        profile.base_url = f"http://127.0.0.1:{self.port}/v1"
+        profile.model = "test-model"
+        profile.reasoning = "off"
+        profile.allow_resign = True
+        engine = create_engine(
+            f"llm:{profile.id}",
+            settings,
+            reasoning="high",
+            allow_resign=False,
+            skill_level=9,
+        )
+        self.assertIsInstance(engine, LLMEngine)
+        assert isinstance(engine, LLMEngine)
+        self.assertEqual(engine.profile.reasoning, "high")
+        self.assertFalse(engine.profile.allow_resign)
+        self.assertEqual(engine.skill_level, 9)
+        # The stored profile keeps its original behaviour.
+        self.assertEqual(profile.reasoning, "off")
+        self.assertTrue(profile.allow_resign)
+        engine.best_move(chess.Board(), time_limit=0.1)
+        payload = _Handler.requests[0]["payload"]
+        self.assertEqual(payload.get("reasoning_effort"), "high")
+        system = payload["messages"][0]["content"]
+        self.assertIn("9/20", system)
+        self.assertNotIn("RESIGN", system)
 
     def test_resign_detection(self) -> None:
         self.assertTrue(is_resign_answer("RESIGN"))

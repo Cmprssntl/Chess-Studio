@@ -6,7 +6,10 @@ import chess
 
 from chess_studio.game.setup import (
     TIME_CONTROLS,
+    TIME_MODES,
     GameSetup,
+    default_reminder,
+    normalize_time_mode,
     skill_to_strength,
     strength_to_skill,
     time_category,
@@ -20,7 +23,8 @@ class GameSetupTest(unittest.TestCase):
     def test_default_is_standard_start_untimed(self) -> None:
         setup = GameSetup()
         self.assertEqual(setup.fen(), chess.STARTING_FEN)
-        self.assertEqual(setup.time_mode, "unlimited")
+        self.assertEqual(setup.time_mode, "correspondence")
+        self.assertEqual(TIME_MODES, ("realtime", "correspondence"))
         self.assertFalse(setup.clock_enabled)
         self.assertEqual(setup.effective_clock_minutes(), 0.0)
         self.assertEqual(setup.effective_clock_increment(), 0.0)
@@ -49,19 +53,27 @@ class GameSetupTest(unittest.TestCase):
         self.assertEqual(time_preset_key(7, 2), "custom")
         self.assertEqual(time_control_text(5, 3), "5+3")
 
+    def test_default_reminders_by_category(self) -> None:
+        self.assertEqual(default_reminder(1, 0), 5.0)
+        self.assertEqual(default_reminder(2, 1), 5.0)
+        self.assertEqual(default_reminder(3, 0), 10.0)
+        self.assertEqual(default_reminder(5, 3), 10.0)
+        self.assertEqual(default_reminder(10, 0), 30.0)
+        self.assertEqual(default_reminder(15, 10), 30.0)
+        self.assertEqual(default_reminder(30, 0), 60.0)
+        self.assertEqual(default_reminder(30, 20), 60.0)
+        self.assertEqual(default_reminder(7, 2), 30.0)
+
     def test_time_modes(self) -> None:
-        unlimited = GameSetup(
-            time_mode="unlimited", clock_minutes=5.0, clock_increment=2.0
-        )
-        self.assertFalse(unlimited.clock_enabled)
-        self.assertEqual(unlimited.effective_clock_minutes(), 0.0)
-        self.assertEqual(unlimited.effective_clock_increment(), 0.0)
+        self.assertEqual(normalize_time_mode("unlimited"), "correspondence")
+        self.assertEqual(normalize_time_mode("realtime"), "realtime")
 
         correspondence = GameSetup(
             time_mode="correspondence", clock_minutes=5.0, clock_increment=2.0
         )
         self.assertFalse(correspondence.clock_enabled)
         self.assertEqual(correspondence.effective_clock_minutes(), 0.0)
+        self.assertEqual(correspondence.effective_clock_increment(), 0.0)
 
         realtime = GameSetup(
             time_mode="realtime", clock_minutes=5.0, clock_increment=2.0

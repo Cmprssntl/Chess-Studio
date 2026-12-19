@@ -51,6 +51,9 @@ class GameController(QObject):
         self.paused = False
         self.override_time: float | None = None
         self.skill_level: int | None = None
+        self.override_depth: int | None = None
+        self.override_reasoning: str | None = None
+        self.override_allow_resign: bool | None = None
         self.clock = GameClock()
         self.start_fen = ""
         self._generation = 0
@@ -72,6 +75,9 @@ class GameController(QObject):
         *,
         override_time: float | None = None,
         override_skill: int | None = None,
+        override_depth: int | None = None,
+        override_reasoning: str | None = None,
+        override_allow_resign: bool | None = None,
         clock_minutes: float = 0.0,
         clock_increment: float = 0.0,
     ) -> None:
@@ -83,6 +89,11 @@ class GameController(QObject):
             None if override_time is None else max(0.01, float(override_time))
         )
         self.skill_level = override_skill
+        self.override_depth = (
+            None if override_depth is None else max(0, min(60, int(override_depth)))
+        )
+        self.override_reasoning = override_reasoning
+        self.override_allow_resign = override_allow_resign
         self.start_fen = fen or ""
 
         self._generation += 1
@@ -124,6 +135,9 @@ class GameController(QObject):
                     self.settings,
                     time_limit=self._engine_time_limit(engine_id),
                     skill_level=self.skill_level,
+                    depth=self.override_depth,
+                    reasoning=self.override_reasoning,
+                    allow_resign=self.override_allow_resign,
                 )
             except Exception as exc:  # noqa: BLE001 - keep the GUI alive
                 self.error.emit(str(exc))
@@ -147,6 +161,9 @@ class GameController(QObject):
             else max(0.01, float(saved.override_time))
         )
         self.skill_level = saved.override_skill
+        self.override_depth = saved.override_depth
+        self.override_reasoning = saved.override_reasoning
+        self.override_allow_resign = saved.override_allow_resign
         self.start_fen = (
             saved.start_fen
             if saved.start_fen and saved.start_fen != chess.STARTING_FEN

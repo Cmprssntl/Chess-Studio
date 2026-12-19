@@ -11,7 +11,9 @@ from dataclasses import dataclass
 
 import chess
 
-TIME_MODES = ("unlimited", "realtime", "correspondence")
+# ``unlimited`` was an earlier third mode.  The setup UI now only offers
+# real-time and correspondence (default); old values are migrated in config.
+TIME_MODES = ("realtime", "correspondence")
 TIME_CATEGORIES = ("bullet", "blitz", "rapid", "classical")
 
 # Standard Lichess-style real-time controls (minutes, increment seconds).
@@ -29,21 +31,34 @@ TIME_CONTROLS: tuple[tuple[float, float], ...] = (
     (30.0, 20.0),
 )
 
+DEFAULT_TIME_CONTROL: tuple[float, float] = (10.0, 0.0)
+
+# Default "move is taking too long" reminder for each Lichess category.
+DEFAULT_REMINDERS: dict[str, float] = {
+    "bullet": 5.0,
+    "blitz": 10.0,
+    "rapid": 30.0,
+    "classical": 60.0,
+}
+
 
 @dataclass(frozen=True)
 class GameSetup:
     white_engine: str = "human"
     black_engine: str = "uci:uci-stockfish"
     time_limit: float = 0.8
-    # unlimited | realtime | correspondence
-    time_mode: str = "unlimited"
-    clock_minutes: float = 0.0
-    clock_increment: float = 0.0
+    # realtime | correspondence
+    time_mode: str = "correspondence"
+    clock_minutes: float = DEFAULT_TIME_CONTROL[0]
+    clock_increment: float = DEFAULT_TIME_CONTROL[1]
     move_reminder: float = 0.0
     start_fen: str = ""
-    # ``None`` means "use the UCI profile's fixed values".
+    # ``None`` means "use the engine profile's configured values".
     override_skill: int | None = None
     override_time: float | None = None
+    override_depth: int | None = None
+    override_reasoning: str | None = None
+    override_allow_resign: bool | None = None
 
     def fen(self) -> str:
         return self.start_fen.strip() or chess.STARTING_FEN
@@ -57,6 +72,13 @@ class GameSetup:
 
     def effective_clock_increment(self) -> float:
         return self.clock_increment if self.clock_enabled else 0.0
+
+
+def normalize_time_mode(mode: str) -> str:
+    """Map legacy values to the two modes offered by the setup UI."""
+    if mode == "realtime":
+        return "realtime"
+    return "correspondence"
 
 
 def time_category(minutes: float, increment: float) -> str:
@@ -77,6 +99,12 @@ def time_category(minutes: float, increment: float) -> str:
     if estimate < 25.0:
         return "rapid"
     return "classical"
+
+
+def default_reminder(minutes: float, increment: float) -> float:
+    """Default per-move reminder (seconds) for a Lichess time category."""
+    category = time_category(minutes, increment)
+    return DEFAULT_REMINDERS.get(category, DEFAULT_REMINDERS["rapid"])
 
 
 def time_preset_key(minutes: float, increment: float) -> str:

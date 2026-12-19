@@ -60,7 +60,7 @@ class SavedGame:
     moves: list[str] = field(default_factory=list)
     white_engine: str = "human"
     black_engine: str = "human"
-    time_mode: str = "unlimited"
+    time_mode: str = "correspondence"
     clock_minutes: float = 0.0
     clock_increment: float = 0.0
     white_ms: int = 0
@@ -72,6 +72,9 @@ class SavedGame:
     time_limit: float = 0.8
     override_skill: int | None = None
     override_time: float | None = None
+    override_depth: int | None = None
+    override_reasoning: str | None = None
+    override_allow_resign: bool | None = None
     game_over_text: str = ""
     flipped: bool = False
     annotations: list[dict[str, Any] | None] = field(default_factory=list)
@@ -117,6 +120,9 @@ class SavedGame:
             "time_limit": self.time_limit,
             "override_skill": self.override_skill,
             "override_time": self.override_time,
+            "override_depth": self.override_depth,
+            "override_reasoning": self.override_reasoning,
+            "override_allow_resign": self.override_allow_resign,
             "game_over_text": self.game_over_text,
             "flipped": self.flipped,
             "annotations": list(self.annotations),
@@ -159,13 +165,31 @@ class SavedGame:
             override_time = float(raw_time) if raw_time is not None else None
         except (TypeError, ValueError):
             override_time = None
+        raw_depth = raw.get("override_depth")
+        try:
+            override_depth = int(raw_depth) if raw_depth is not None else None
+        except (TypeError, ValueError):
+            override_depth = None
+        if override_depth is not None:
+            override_depth = max(0, min(60, override_depth))
+        raw_reasoning = raw.get("override_reasoning")
+        valid_reasoning = {"unsupported", "off", "on", "low", "high", "max"}
+        override_reasoning = (
+            str(raw_reasoning) if raw_reasoning in valid_reasoning else None
+        )
+        raw_allow_resign = raw.get("override_allow_resign")
+        override_allow_resign = (
+            bool(raw_allow_resign) if isinstance(raw_allow_resign, bool) else None
+        )
+        raw_mode = str(raw.get("time_mode") or "correspondence")
+        time_mode = "realtime" if raw_mode == "realtime" else "correspondence"
         clock_turn = "white" if raw.get("clock_turn") != "black" else "black"
         return cls(
             start_fen=str(raw.get("start_fen") or chess.STARTING_FEN),
             moves=moves,
             white_engine=str(raw.get("white_engine") or "human"),
             black_engine=str(raw.get("black_engine") or "human"),
-            time_mode=str(raw.get("time_mode") or "unlimited"),
+            time_mode=time_mode,
             clock_minutes=max(0.0, number("clock_minutes", 0.0)),
             clock_increment=max(0.0, number("clock_increment", 0.0)),
             white_ms=max(0, integer("white_ms", 0)),
@@ -177,6 +201,9 @@ class SavedGame:
             time_limit=max(0.01, number("time_limit", 0.8)),
             override_skill=override_skill,
             override_time=override_time,
+            override_depth=override_depth,
+            override_reasoning=override_reasoning,
+            override_allow_resign=override_allow_resign,
             game_over_text=str(raw.get("game_over_text") or ""),
             flipped=bool(raw.get("flipped", False)),
             annotations=annotations,

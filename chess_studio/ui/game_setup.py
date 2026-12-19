@@ -1,8 +1,15 @@
-"""New-game setup dialog in a Lichess-inspired layout.
+"""New-game setup dialog.
 
-The dialog collects sides, board rule/FEN, time control, clock and engine
-parameters.  Time controls follow Lichess' categories: bullet, blitz, rapid
-and classical.  The values are copied into :class:`AppSettings` and locked in
+The dialog is a compact, conditional form:
+
+* rule dropdown (standard chess / custom board with a FEN field),
+* white and black engine pickers,
+* engine parameters shown only when a UCI or LLM engine is selected,
+* game mode (real-time or correspondence, default correspondence),
+* for real-time games: preset type (default rapid 10+0), minutes/increment
+  and the per-move reminder (0 disables it).
+
+The resulting :class:`GameSetup` is copied to :class:`AppSettings` and locked
 until the next game starts.
 """
 
@@ -11,7 +18,7 @@ from __future__ import annotations
 import chess
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -22,20 +29,21 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
-    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from ..config import AppSettings
+from ..config import AppSettings, LLMProfile, UCIProfile
+from ..engines.llm import REASONING_LEVELS
 from ..engines.registry import engine_options
 from ..game.setup import (
+    DEFAULT_TIME_CONTROL,
     TIME_CONTROLS,
     TIME_MODES,
     GameSetup,
-    skill_to_strength,
-    strength_to_skill,
+    default_reminder,
+    normalize_time_mode,
     time_category,
     time_control_text,
     time_preset_key,
@@ -45,139 +53,37 @@ from ..i18n import tr
 from .theme import APP_STYLE
 
 _SETUP_QSS = """
-QDialog#GameSetupDialog {
-    background-color: #1b1a18;
-}
-QWidget#SetupContent {
-    background-color: #1b1a18;
+QDialog#GameSetupDialog, QWidget#SetupContent {
+    background-color: #16181d;
 }
 QScrollArea {
-    background-color: #1b1a18;
+    background-color: #16181d;
     border: none;
 }
-QComboBox#LichessCombo {
-    background-color: #2b2a28;
-    border: 1px solid #3b3a37;
-    border-radius: 6px;
-    padding: 9px 12px;
-    font-size: 14px;
+QFrame#SetupGroup {
+    background-color: #1c1f26;
+    border: 1px solid #2a2f3a;
+    border-radius: 9px;
+}
+QLabel#SetupFormLabel {
+    color: #cfd4df;
     font-weight: 600;
-}
-QComboBox#LichessCombo:hover {
-    border-color: #7fa650;
-}
-QPushButton#TimeTab {
-    background: transparent;
-    border: none;
-    border-bottom: 3px solid transparent;
-    border-radius: 0;
-    padding: 9px 8px 8px 8px;
-    color: #9f9d98;
-    font-size: 14px;
-    font-weight: 700;
-}
-QPushButton#TimeTab:hover {
-    color: #e6e4df;
-}
-QPushButton#TimeTab:checked {
-    color: #e6e4df;
-    border-bottom: 3px solid #7fa650;
-}
-QFrame#TimeTabBar {
-    background: transparent;
-    border: none;
-    border-bottom: 1px solid #353432;
-}
-QDoubleSpinBox#LichessTimeSpin {
-    background-color: #2b2a28;
-    border: 1px solid #3b3a37;
-    border-radius: 5px;
-    padding: 6px 4px;
-    font-size: 20px;
-    font-weight: 700;
-    color: #ffffff;
-    min-width: 58px;
-}
-QDoubleSpinBox#LichessTimeSpin:focus {
-    border-color: #7fa650;
-}
-QDoubleSpinBox#LichessTimeSpin:disabled {
-    color: #6f6d68;
-    background-color: #232220;
-}
-QSlider::groove:horizontal {
-    height: 6px;
-    background: #4a4946;
-    border-radius: 3px;
-}
-QSlider::sub-page:horizontal {
-    background: #7fa650;
-    border-radius: 3px;
-}
-QSlider::handle:horizontal {
-    background: #e6e4df;
-    border: 1px solid #1b1a18;
-    width: 14px;
-    margin: -5px 0;
-    border-radius: 7px;
-}
-QPushButton#PresetTile {
-    background-color: #2e2d2b;
-    border: 1px solid #3a3936;
-    border-radius: 5px;
-    padding: 5px 8px;
-    color: #d7d5d0;
-    font-size: 14px;
-    font-weight: 600;
-    min-height: 50px;
-}
-QPushButton#PresetTile:hover {
-    background-color: #3a3936;
-}
-QPushButton#PresetTile:checked {
-    background-color: #7fa650;
-    border-color: #93bb63;
-    color: #ffffff;
-}
-QPushButton#StrengthButton {
-    background-color: #2b2a28;
-    border: none;
-    border-radius: 4px;
-    padding: 6px 4px;
-    color: #cfcdc8;
-    font-size: 14px;
-    font-weight: 700;
-    min-height: 20px;
-}
-QPushButton#StrengthButton:hover {
-    background-color: #3a3936;
-}
-QPushButton#StrengthButton:checked {
-    background-color: #7fa650;
-    color: #ffffff;
-}
-QFrame#SideCard {
-    background-color: #2b2a28;
-    border: 1px solid #3a3936;
-    border-radius: 6px;
-}
-QLabel#SetupSection {
-    color: #cfcdc8;
-    font-size: 14px;
-    font-weight: 700;
 }
 QLabel#SetupMuted {
-    color: #9f9d98;
+    color: #8b93a5;
     font-size: 12px;
 }
-QLabel#SetupCategory {
-    color: #8fbc5f;
-    font-size: 13px;
+QLabel#SetupError {
+    color: #fca5a5;
+}
+QLabel#SetupSection {
+    color: #aeb6c7;
     font-weight: 700;
 }
-QPushButton#PresetReset {
-    min-height: 28px;
-    padding: 4px 10px;
+QDoubleSpinBox#TimeSpin {
+    font-size: 15px;
+    font-weight: 700;
+    min-width: 64px;
 }
 """
 
@@ -186,14 +92,18 @@ class GameSetupDialog(QDialog):
     def __init__(self, settings: AppSettings, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.settings = settings
-        self._applying_state = False
-        self._time_mode = "unlimited"
+        self._applying_state = True
+        self._time_mode = "correspondence"
+        self._reminder_touched = False
+        self._preset_keys: dict[int, str] = {}
+        self._preset_controls: dict[str, tuple[float, float]] = {}
         self.setObjectName("GameSetupDialog")
         self.setWindowTitle(tr("setup.title"))
-        self.resize(720, 900)
+        self.resize(600, 620)
         self.setStyleSheet(APP_STYLE + _SETUP_QSS)
         self._build()
         self._load(settings)
+        self._applying_state = False
 
     # ------------------------------------------------------------------ UI
     def _build(self) -> None:
@@ -207,231 +117,194 @@ class GameSetupDialog(QDialog):
         content = QWidget()
         content.setObjectName("SetupContent")
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(4, 2, 8, 4)
-        layout.setSpacing(8)
+        layout.setContentsMargins(2, 2, 8, 2)
+        layout.setSpacing(10)
         scroll.setWidget(content)
         root.addWidget(scroll, 1)
 
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(1, 1)
+
+        def form_label(key: str) -> QLabel:
+            label = QLabel(tr(key))
+            label.setObjectName("SetupFormLabel")
+            return label
+
         # ---------------------------------------------------------- rule/FEN
         self.rule_combo = QComboBox()
-        self.rule_combo.setObjectName("LichessCombo")
         self.rule_combo.addItem(tr("setup.rule.standard"), "standard")
         self.rule_combo.addItem(tr("setup.rule.custom"), "custom")
         self.rule_combo.currentIndexChanged.connect(self._on_rule_changed)
-        layout.addWidget(self.rule_combo)
+        grid.addWidget(form_label("setup.rule_label"), 0, 0)
+        grid.addWidget(self.rule_combo, 0, 1)
 
         self.fen_row = QWidget()
         fen_layout = QHBoxLayout(self.fen_row)
         fen_layout.setContentsMargins(0, 0, 0, 0)
-        fen_layout.setSpacing(8)
+        fen_layout.setSpacing(6)
         self.fen_edit = QLineEdit()
         self.fen_edit.setPlaceholderText(tr("setup.fen_hint"))
         self.fen_edit.textChanged.connect(self._on_fen_changed)
         fen_layout.addWidget(self.fen_edit, 1)
         reset_fen = QPushButton(tr("setup.standard_position"))
-        reset_fen.setObjectName("PresetReset")
         reset_fen.clicked.connect(self._reset_fen)
         fen_layout.addWidget(reset_fen)
-        layout.addWidget(self.fen_row)
+        self.fen_label = form_label("setup.fen_label")
+        grid.addWidget(self.fen_label, 1, 0)
+        grid.addWidget(self.fen_row, 1, 1)
+        layout.addLayout(grid)
 
-        # ---------------------------------------------------------- time tabs
-        tab_bar = QFrame()
-        tab_bar.setObjectName("TimeTabBar")
-        tabs = QHBoxLayout(tab_bar)
-        tabs.setContentsMargins(0, 0, 0, 0)
-        tabs.setSpacing(0)
-        self.time_tab_group = QButtonGroup(self)
-        self.time_tab_group.setExclusive(True)
-        self.time_tabs: dict[str, QPushButton] = {}
-        for mode in TIME_MODES:
-            button = QPushButton(tr(f"time_mode.{mode}"))
-            button.setObjectName("TimeTab")
-            button.setCheckable(True)
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.clicked.connect(
-                lambda _checked=False, m=mode: self._on_time_mode_changed(m)
-            )
-            self.time_tab_group.addButton(button)
-            self.time_tabs[mode] = button
-            tabs.addWidget(button, 1)
-        layout.addWidget(tab_bar)
+        # --------------------------------------------------------- sides
+        sides = QHBoxLayout()
+        sides.setSpacing(8)
+        sides.addWidget(form_label("label.white"))
+        self.white_combo = QComboBox()
+        sides.addWidget(self.white_combo, 1)
+        sides.addSpacing(8)
+        sides.addWidget(form_label("label.black"))
+        self.black_combo = QComboBox()
+        sides.addWidget(self.black_combo, 1)
+        layout.addLayout(sides)
+        for combo in (self.white_combo, self.black_combo):
+            for option in engine_options(self.settings):
+                combo.addItem(option.name, option.id)
+            combo.currentIndexChanged.connect(self._on_engine_changed)
 
-        # ------------------------------------------------ realtime controls
-        self.realtime_panel = QWidget()
-        realtime_layout = QVBoxLayout(self.realtime_panel)
-        realtime_layout.setContentsMargins(0, 2, 0, 0)
-        realtime_layout.setSpacing(8)
+        # ------------------------------------------------ engine params
+        self.engine_panel = QFrame()
+        self.engine_panel.setObjectName("SetupGroup")
+        engine_layout = QGridLayout(self.engine_panel)
+        engine_layout.setContentsMargins(12, 10, 12, 10)
+        engine_layout.setHorizontalSpacing(8)
+        engine_layout.setVerticalSpacing(8)
+        engine_layout.setColumnStretch(3, 1)
 
-        time_row = QHBoxLayout()
-        time_row.setSpacing(8)
-        time_row.addStretch(1)
-        time_row.addWidget(QLabel(tr("setup.clock_minutes")))
-        self.clock_spin = QDoubleSpinBox()
-        self.clock_spin.setObjectName("LichessTimeSpin")
-        self.clock_spin.setRange(0.0, 180.0)
-        self.clock_spin.setSingleStep(1.0)
-        self.clock_spin.setDecimals(1)
-        self.clock_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.clock_spin.valueChanged.connect(self._on_clock_value_changed)
-        time_row.addWidget(self.clock_spin)
-        plus = QLabel("+")
-        plus.setStyleSheet("font-size:22px; font-weight:700; color:#cfcdc8;")
-        time_row.addWidget(plus)
-        self.increment_spin = QDoubleSpinBox()
-        self.increment_spin.setObjectName("LichessTimeSpin")
-        self.increment_spin.setRange(0.0, 60.0)
-        self.increment_spin.setSingleStep(1.0)
-        self.increment_spin.setDecimals(0)
-        self.increment_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.increment_spin.valueChanged.connect(self._on_clock_value_changed)
-        time_row.addWidget(self.increment_spin)
-        time_row.addWidget(QLabel(tr("setup.clock_increment")))
-        time_row.addStretch(1)
-        realtime_layout.addLayout(time_row)
-
-        slider_row = QHBoxLayout()
-        slider_row.setSpacing(14)
-        self.minutes_slider = QSlider(Qt.Orientation.Horizontal)
-        self.minutes_slider.setRange(0, 60)
-        self.minutes_slider.valueChanged.connect(self._on_minutes_slider)
-        self.increment_slider = QSlider(Qt.Orientation.Horizontal)
-        self.increment_slider.setRange(0, 30)
-        self.increment_slider.valueChanged.connect(self._on_increment_slider)
-        slider_row.addWidget(self.minutes_slider, 1)
-        slider_row.addWidget(self.increment_slider, 1)
-        realtime_layout.addLayout(slider_row)
-
-        self.time_category_label = QLabel("")
-        self.time_category_label.setObjectName("SetupCategory")
-        self.time_category_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        realtime_layout.addWidget(self.time_category_label)
-
-        self.preset_grid = QGridLayout()
-        self.preset_grid.setContentsMargins(0, 0, 0, 0)
-        self.preset_grid.setHorizontalSpacing(6)
-        self.preset_grid.setVerticalSpacing(6)
-        self.preset_buttons: dict[str, QPushButton] = {}
-        entries: list[tuple[float, float] | None] = list(TIME_CONTROLS) + [None]
-        for index, entry in enumerate(entries):
-            button = QPushButton()
-            button.setObjectName("PresetTile")
-            button.setCheckable(True)
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            if entry is None:
-                key = "custom"
-                button.setText(tr("time_preset.custom"))
-                button.clicked.connect(
-                    lambda _checked=False: self._on_preset_clicked("custom")
-                )
-            else:
-                minutes, increment = entry
-                key = time_preset_key(minutes, increment)
-                category = time_category(minutes, increment)
-                button.setText(
-                    f"{time_control_text(minutes, increment)}\n"
-                    f"{tr(f'time_category.{category}')}"
-                )
-                button.clicked.connect(
-                    lambda _checked=False, m=minutes, i=increment: self._on_preset_clicked(
-                        (m, i)
-                    )
-                )
-            self.preset_buttons[key] = button
-            self.preset_grid.addWidget(button, index // 3, index % 3)
-        realtime_layout.addLayout(self.preset_grid)
-        layout.addWidget(self.realtime_panel)
-
-        # ----------------------------------------------------- untimed panel
-        self.untimed_panel = QWidget()
-        untimed_layout = QVBoxLayout(self.untimed_panel)
-        untimed_layout.setContentsMargins(0, 16, 0, 16)
-        self.untimed_note = QLabel("")
-        self.untimed_note.setObjectName("SetupMuted")
-        self.untimed_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.untimed_note.setWordWrap(True)
-        untimed_layout.addWidget(self.untimed_note)
-        layout.addWidget(self.untimed_panel)
-
-        # --------------------------------------------------------- strength
-        strength_title = QLabel(tr("setup.strength"))
-        strength_title.setObjectName("SetupSection")
-        strength_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(strength_title)
-
-        strength_row = QHBoxLayout()
-        strength_row.setSpacing(0)
-        self.strength_group = QButtonGroup(self)
-        self.strength_group.setExclusive(True)
-        self.strength_buttons: dict[int, QPushButton] = {}
-        for level in range(1, 9):
-            button = QPushButton(str(level))
-            button.setObjectName("StrengthButton")
-            button.setCheckable(True)
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.clicked.connect(
-                lambda _checked=False, lv=level: self._on_strength_clicked(lv)
-            )
-            self.strength_group.addButton(button)
-            self.strength_buttons[level] = button
-            strength_row.addWidget(button, 1)
-        layout.addLayout(strength_row)
-
-        params_row = QHBoxLayout()
-        params_row.setSpacing(8)
-        params_label = QLabel(tr("setup.engine_params"))
-        params_label.setObjectName("SetupMuted")
-        params_row.addWidget(params_label)
-        params_row.addStretch(1)
-        params_row.addWidget(QLabel(tr("label.skill")))
+        self.skill_label = form_label("setup.skill")
+        engine_layout.addWidget(self.skill_label, 0, 0, 1, 2)
         self.skill_spin = QSpinBox()
         self.skill_spin.setRange(0, 20)
         self.skill_spin.setToolTip(tr("tooltip.skill_override"))
-        self.skill_spin.valueChanged.connect(self._on_skill_changed)
-        params_row.addWidget(self.skill_spin)
-        params_row.addSpacing(8)
-        params_row.addWidget(QLabel(tr("label.time_per_move")))
+        engine_layout.addWidget(self.skill_spin, 0, 2)
+        engine_layout.setColumnStretch(3, 1)
+
+        self.uci_params = QWidget()
+        uci_layout = QHBoxLayout(self.uci_params)
+        uci_layout.setContentsMargins(0, 0, 0, 0)
+        uci_layout.setSpacing(8)
+        uci_layout.addWidget(form_label("setup.uci_depth"))
+        self.depth_spin = QSpinBox()
+        self.depth_spin.setRange(0, 60)
+        self.depth_spin.setToolTip(tr("tooltip.depth_override"))
+        uci_layout.addWidget(self.depth_spin)
+        uci_layout.addSpacing(8)
+        uci_layout.addWidget(form_label("setup.uci_time"))
         self.time_spin = QDoubleSpinBox()
         self.time_spin.setRange(0.05, 30.0)
         self.time_spin.setSingleStep(0.1)
         self.time_spin.setDecimals(2)
         self.time_spin.setSuffix(f" {tr('common.seconds')}")
         self.time_spin.setToolTip(tr("tooltip.time_override"))
-        params_row.addWidget(self.time_spin)
-        layout.addLayout(params_row)
+        uci_layout.addWidget(self.time_spin)
+        uci_layout.addStretch(1)
+        engine_layout.addWidget(self.uci_params, 1, 0, 1, 4)
 
-        # ------------------------------------------------------------- sides
-        sides_title = QLabel(tr("setup.sides"))
-        sides_title.setObjectName("SetupSection")
-        sides_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(sides_title)
-        sides_row = QHBoxLayout()
-        sides_row.setSpacing(8)
-        self.white_combo = QComboBox()
-        self.black_combo = QComboBox()
-        for option in engine_options(self.settings):
-            self.white_combo.addItem(option.name, option.id)
-            self.black_combo.addItem(option.name, option.id)
-        sides_row.addWidget(
-            self._make_side_card("♔", tr("side.white"), self.white_combo), 1
-        )
-        sides_row.addWidget(
-            self._make_side_card("♚", tr("side.black"), self.black_combo), 1
-        )
-        layout.addLayout(sides_row)
+        self.llm_params = QWidget()
+        llm_layout = QHBoxLayout(self.llm_params)
+        llm_layout.setContentsMargins(0, 0, 0, 0)
+        llm_layout.setSpacing(8)
+        llm_layout.addWidget(form_label("setup.llm_reasoning"))
+        self.reasoning_combo = QComboBox()
+        for level in REASONING_LEVELS:
+            self.reasoning_combo.addItem(tr(f"reasoning.{level}"), level)
+        self.reasoning_combo.setToolTip(tr("tooltip.reasoning"))
+        llm_layout.addWidget(self.reasoning_combo)
+        llm_layout.addSpacing(8)
+        self.allow_resign_check = QCheckBox(tr("setup.llm_allow_resign"))
+        self.allow_resign_check.setToolTip(tr("tooltip.allow_resign"))
+        llm_layout.addWidget(self.allow_resign_check)
+        llm_layout.addStretch(1)
+        engine_layout.addWidget(self.llm_params, 2, 0, 1, 4)
+        layout.addWidget(self.engine_panel)
 
-        # ---------------------------------------------------------- reminder
-        reminder_row = QHBoxLayout()
-        reminder_row.addWidget(QLabel(tr("label.move_reminder")))
-        reminder_row.addStretch(1)
+        # ------------------------------------------------------ game mode
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(8)
+        mode_row.addWidget(form_label("setup.game_mode"))
+        self.time_mode_combo = QComboBox()
+        for mode in TIME_MODES:
+            self.time_mode_combo.addItem(tr(f"time_mode.{mode}"), mode)
+        self.time_mode_combo.setToolTip(tr("tooltip.time_mode"))
+        self.time_mode_combo.currentIndexChanged.connect(self._on_time_mode_changed)
+        mode_row.addWidget(self.time_mode_combo, 1)
+        layout.addLayout(mode_row)
+
+        # -------------------------------------------------- realtime only
+        self.realtime_panel = QFrame()
+        self.realtime_panel.setObjectName("SetupGroup")
+        realtime_grid = QGridLayout(self.realtime_panel)
+        realtime_grid.setContentsMargins(12, 10, 12, 10)
+        realtime_grid.setHorizontalSpacing(8)
+        realtime_grid.setVerticalSpacing(8)
+
+        realtime_grid.addWidget(form_label("setup.time_type"), 0, 0)
+        self.type_combo = QComboBox()
+        self.type_combo.currentIndexChanged.connect(self._on_type_changed)
+        realtime_grid.addWidget(self.type_combo, 0, 1, 1, 3)
+
+        realtime_grid.addWidget(form_label("setup.clock_minutes"), 1, 0)
+        self.clock_spin = QDoubleSpinBox()
+        self.clock_spin.setObjectName("TimeSpin")
+        self.clock_spin.setRange(0.0, 180.0)
+        self.clock_spin.setSingleStep(1.0)
+        self.clock_spin.setDecimals(1)
+        self.clock_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.clock_spin.valueChanged.connect(self._on_clock_value_changed)
+        realtime_grid.addWidget(self.clock_spin, 1, 1)
+
+        realtime_grid.addWidget(form_label("setup.clock_increment"), 1, 2)
+        self.increment_spin = QDoubleSpinBox()
+        self.increment_spin.setObjectName("TimeSpin")
+        self.increment_spin.setRange(0.0, 60.0)
+        self.increment_spin.setSingleStep(1.0)
+        self.increment_spin.setDecimals(0)
+        self.increment_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.increment_spin.valueChanged.connect(self._on_clock_value_changed)
+        realtime_grid.addWidget(self.increment_spin, 1, 3)
+
+        realtime_grid.addWidget(form_label("setup.reminder_label"), 2, 0)
         self.reminder_spin = QDoubleSpinBox()
         self.reminder_spin.setRange(0.0, 600.0)
         self.reminder_spin.setSingleStep(5.0)
         self.reminder_spin.setDecimals(0)
-        self.reminder_spin.setSpecialValueText(tr("setup.no_reminder"))
+        self.reminder_spin.setSpecialValueText(tr("setup.reminder_off"))
         self.reminder_spin.setSuffix(f" {tr('common.seconds')}")
-        reminder_row.addWidget(self.reminder_spin)
-        layout.addLayout(reminder_row)
+        self.reminder_spin.valueChanged.connect(self._on_reminder_changed)
+        realtime_grid.addWidget(self.reminder_spin, 2, 1, 1, 3)
+        realtime_grid.setColumnStretch(1, 1)
+        realtime_grid.setColumnStretch(3, 1)
+        layout.addWidget(self.realtime_panel)
 
+        # Build preset entries from the shared Lichess controls.
+        for minutes, increment in TIME_CONTROLS:
+            key = time_preset_key(minutes, increment)
+            self._preset_controls[key] = (minutes, increment)
+            category = tr(f"time_category.{time_category(minutes, increment)}")
+            text = tr(
+                "setup.preset_option",
+                category=category,
+                control=time_control_text(minutes, increment),
+            )
+            self.type_combo.addItem(text, key)
+            self._preset_keys[self.type_combo.count() - 1] = key
+        self.type_combo.addItem(tr("time_preset.custom"), "custom")
+        self._preset_keys[self.type_combo.count() - 1] = "custom"
+        # Convenience aliases for callers/tests that used the old name.
+        self.preset_combo = self.type_combo
+
+        # ----------------------------------------------------------- notes
         self.rules_note = QLabel("")
         self.rules_note.setObjectName("SetupMuted")
         self.rules_note.setWordWrap(True)
@@ -454,20 +327,43 @@ class GameSetupDialog(QDialog):
         buttons.addWidget(start)
         root.addLayout(buttons)
 
-    @staticmethod
-    def _make_side_card(glyph: str, label: str, combo: QComboBox) -> QFrame:
-        card = QFrame()
-        card.setObjectName("SideCard")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(10, 8, 10, 10)
-        card_layout.setSpacing(4)
-        title = QLabel(f"{glyph}  {label}")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title.setStyleSheet("color:#cfcdc8; font-weight:700; font-size:14px;")
-        card_layout.addWidget(title)
-        combo.setObjectName("LichessCombo")
-        card_layout.addWidget(combo)
-        return card
+    # ------------------------------------------------------------- profiles
+    def _uci_profile(self, profile_id: str) -> UCIProfile | None:
+        for profile in self.settings.uci_profiles:
+            if profile.id == profile_id:
+                return profile
+        return None
+
+    def _llm_profile(self, profile_id: str) -> LLMProfile | None:
+        for profile in self.settings.llm_profiles:
+            if profile.id == profile_id:
+                return profile
+        return None
+
+    def _selected_ids(self) -> list[str]:
+        return [
+            self.white_combo.currentData() or "human",
+            self.black_combo.currentData() or "human",
+        ]
+
+    def _has_engine_kind(self, prefix: str) -> bool:
+        return any(eid.startswith(prefix) for eid in self._selected_ids())
+
+    def _selected_uci_profile(self) -> UCIProfile | None:
+        for eid in self._selected_ids():
+            if eid.startswith("uci:"):
+                profile = self._uci_profile(eid.split(":", 1)[1])
+                if profile is not None:
+                    return profile
+        return None
+
+    def _selected_llm_profile(self) -> LLMProfile | None:
+        for eid in self._selected_ids():
+            if eid.startswith("llm:"):
+                profile = self._llm_profile(eid.split(":", 1)[1])
+                if profile is not None:
+                    return profile
+        return None
 
     # ----------------------------------------------------------------- data
     def _load(self, settings: AppSettings) -> None:
@@ -483,38 +379,76 @@ class GameSetupDialog(QDialog):
                 settings.start_fen.strip()
                 and settings.start_fen.strip() != chess.STARTING_FEN
             )
-            rule = "custom" if custom_fen else "standard"
             self.rule_combo.setCurrentIndex(
-                max(0, self.rule_combo.findData(rule))
+                max(0, self.rule_combo.findData("custom" if custom_fen else "standard"))
             )
             self.fen_edit.setText(settings.start_fen.strip() if custom_fen else "")
-            self.reminder_spin.setValue(settings.move_reminder)
-            self.skill_spin.setValue(settings.skill_override)
-            self.time_spin.setValue(settings.time_limit)
-            self.clock_spin.setValue(settings.clock_minutes)
-            self.increment_spin.setValue(settings.clock_increment)
+
+            mode = normalize_time_mode(settings.time_mode)
+            self.time_mode_combo.setCurrentIndex(
+                max(0, self.time_mode_combo.findData(mode))
+            )
+            self._time_mode = mode
+
+            minutes = (
+                settings.clock_minutes
+                if settings.clock_minutes > 0
+                else DEFAULT_TIME_CONTROL[0]
+            )
+            increment = (
+                settings.clock_increment
+                if settings.clock_minutes > 0
+                else DEFAULT_TIME_CONTROL[1]
+            )
+            self.clock_spin.setValue(minutes)
+            self.increment_spin.setValue(increment)
+            if mode == "realtime":
+                self.reminder_spin.setValue(max(0.0, settings.move_reminder))
+                self._reminder_touched = True
+            else:
+                self.reminder_spin.setValue(default_reminder(minutes, increment))
+                self._reminder_touched = False
+            self._sync_type_combo()
+            self._load_engine_defaults()
+            self._sync_fen_row()
+            self._update_engine_visibility()
+            self._apply_time_mode(mode)
         finally:
             self._applying_state = False
-        self._sync_sliders_from_spins()
-        self._sync_strength()
-        self._sync_fen_row()
-        mode = (
-            settings.time_mode
-            if settings.time_mode in TIME_MODES
-            else "unlimited"
-        )
-        self._apply_time_mode(mode)
-        self._update_time_controls()
         self._update_rules_note()
+
+    def _load_engine_defaults(self) -> None:
+        """Fill per-game engine parameters from the selected profiles."""
+        was_applying = self._applying_state
+        self._applying_state = True
+        try:
+            uci = self._selected_uci_profile()
+            llm = self._selected_llm_profile()
+            if uci is not None:
+                self.skill_spin.setValue(max(0, min(20, int(uci.skill_level))))
+                self.time_spin.setValue(max(0.05, float(uci.time_limit)))
+                self.depth_spin.setValue(max(0, min(60, int(uci.depth))))
+            elif llm is not None:
+                self.skill_spin.setValue(
+                    max(0, min(20, int(self.settings.skill_override)))
+                )
+            if llm is not None:
+                self.reasoning_combo.setCurrentIndex(
+                    max(0, self.reasoning_combo.findData(llm.reasoning))
+                )
+                self.allow_resign_check.setChecked(bool(llm.allow_resign))
+        finally:
+            self._applying_state = was_applying
 
     def _current_setup(self) -> GameSetup:
         mode = self._time_mode
-        if mode == "realtime":
-            clock_minutes = self.clock_spin.value()
-            clock_increment = self.increment_spin.value()
-        else:
-            clock_minutes = 0.0
-            clock_increment = 0.0
+        realtime = mode == "realtime"
+        has_uci = self._has_engine_kind("uci:")
+        has_llm = self._has_engine_kind("llm:")
+        has_engine = has_uci or has_llm
+        clock_minutes = self.clock_spin.value() if realtime else 0.0
+        clock_increment = self.increment_spin.value() if realtime else 0.0
+        reminder = self.reminder_spin.value() if realtime else 0.0
         return GameSetup(
             white_engine=self.white_combo.currentData() or "human",
             black_engine=self.black_combo.currentData() or "human",
@@ -522,12 +456,21 @@ class GameSetupDialog(QDialog):
             time_mode=mode,
             clock_minutes=clock_minutes,
             clock_increment=clock_increment,
-            move_reminder=self.reminder_spin.value(),
+            move_reminder=reminder,
             start_fen=self.fen_edit.text().strip()
             if self.rule_combo.currentData() == "custom"
             else "",
-            override_skill=self.skill_spin.value(),
-            override_time=self.time_spin.value(),
+            override_skill=self.skill_spin.value() if has_engine else None,
+            override_time=self.time_spin.value() if has_uci else None,
+            override_depth=self.depth_spin.value() if has_uci else None,
+            override_reasoning=(
+                self.reasoning_combo.currentData() or "unsupported"
+                if has_llm
+                else None
+            ),
+            override_allow_resign=(
+                self.allow_resign_check.isChecked() if has_llm else None
+            ),
         )
 
     def setup(self) -> GameSetup:
@@ -552,6 +495,7 @@ class GameSetupDialog(QDialog):
     def _sync_fen_row(self) -> None:
         custom = self.rule_combo.currentData() == "custom"
         self.fen_row.setVisible(custom)
+        self.fen_label.setVisible(custom)
         self.fen_edit.setEnabled(custom)
 
     def _on_fen_changed(self, _text: str) -> None:
@@ -561,178 +505,119 @@ class GameSetupDialog(QDialog):
     def _reset_fen(self) -> None:
         self.fen_edit.setText(chess.STARTING_FEN)
 
-    def _on_time_mode_changed(self, mode: str) -> None:
-        if mode not in TIME_MODES:
-            mode = "unlimited"
-        if mode == "realtime" and self.clock_spin.value() <= 0:
-            self._applying_state = True
-            try:
-                self.clock_spin.setValue(5.0)
-                self.increment_spin.setValue(0.0)
-            finally:
-                self._applying_state = False
-            self._sync_sliders_from_spins()
+    def _on_engine_changed(self, _index: int) -> None:
+        if self._applying_state:
+            return
+        self._update_engine_visibility()
+        self._load_engine_defaults()
+        self._update_rules_note()
+
+    def _update_engine_visibility(self) -> None:
+        uci = self._has_engine_kind("uci:")
+        llm = self._has_engine_kind("llm:")
+        self.engine_panel.setVisible(uci or llm)
+        self.uci_params.setVisible(uci)
+        self.llm_params.setVisible(llm)
+
+    def _on_time_mode_changed(self, _index: int) -> None:
+        if self._applying_state:
+            return
+        mode = self.time_mode_combo.currentData() or "correspondence"
+        mode = normalize_time_mode(str(mode))
+        if mode == "realtime":
+            if self.clock_spin.value() <= 0:
+                self._applying_state = True
+                try:
+                    self.clock_spin.setValue(DEFAULT_TIME_CONTROL[0])
+                    self.increment_spin.setValue(DEFAULT_TIME_CONTROL[1])
+                finally:
+                    self._applying_state = False
+                self._sync_type_combo()
+            if not self._reminder_touched:
+                self._applying_state = True
+                try:
+                    self.reminder_spin.setValue(
+                        default_reminder(
+                            self.clock_spin.value(), self.increment_spin.value()
+                        )
+                    )
+                finally:
+                    self._applying_state = False
         self._apply_time_mode(mode)
-        self._update_time_controls()
         self._update_rules_note()
 
     def _apply_time_mode(self, mode: str) -> None:
         self._time_mode = mode
-        self._applying_state = True
-        try:
-            self.time_tabs[mode].setChecked(True)
-        finally:
-            self._applying_state = False
         realtime = mode == "realtime"
         self.realtime_panel.setVisible(realtime)
-        self.untimed_panel.setVisible(not realtime)
-        if mode == "unlimited":
-            self.untimed_note.setText(tr("setup.untimed.unlimited"))
-        elif mode == "correspondence":
-            self.untimed_note.setText(tr("setup.untimed.correspondence"))
-        if realtime:
-            self._update_time_controls()
 
-    def _on_clock_value_changed(self, *_args: object) -> None:
-        if self._applying_state:
-            return
-        self._sync_sliders_from_spins()
-        self._sync_preset_tiles()
-        self._update_time_controls()
-        self._update_rules_note()
+    def _find_type_index_for_key(self, key: str) -> int:
+        index = self.type_combo.findData(key)
+        if index >= 0:
+            return index
+        for item_index, preset_key in self._preset_keys.items():
+            if preset_key == key:
+                return item_index
+        return max(0, self.type_combo.count() - 1)
 
-    def _sync_sliders_from_spins(self) -> None:
+    def _sync_type_combo(self) -> None:
+        key = time_preset_key(self.clock_spin.value(), self.increment_spin.value())
+        index = self._find_type_index_for_key(key)
+        was_applying = self._applying_state
         self._applying_state = True
         try:
-            self.minutes_slider.setValue(
-                max(0, min(60, int(round(self.clock_spin.value()))))
-            )
-            self.increment_slider.setValue(
-                max(0, min(30, int(round(self.increment_spin.value()))))
-            )
+            self.type_combo.setCurrentIndex(index)
         finally:
-            self._applying_state = False
+            self._applying_state = was_applying
 
-    def _on_minutes_slider(self, value: int) -> None:
+    def _on_type_changed(self, _index: int) -> None:
         if self._applying_state:
             return
-        self._applying_state = True
-        try:
-            self.clock_spin.setValue(float(value))
-        finally:
-            self._applying_state = False
-        self._sync_preset_tiles()
-        self._update_time_controls()
-        self._update_rules_note()
-
-    def _on_increment_slider(self, value: int) -> None:
-        if self._applying_state:
+        key = self.type_combo.currentData()
+        if key == "custom" or key not in self._preset_controls:
+            # "Custom" deliberately leaves the fields untouched.
             return
-        self._applying_state = True
-        try:
-            self.increment_spin.setValue(float(value))
-        finally:
-            self._applying_state = False
-        self._sync_preset_tiles()
-        self._update_time_controls()
-        self._update_rules_note()
-
-    def _on_preset_clicked(self, value: object) -> None:
-        if value == "custom":
-            if self._time_mode != "realtime":
-                self._on_time_mode_changed("realtime")
-            self.clock_spin.setFocus()
-            self.clock_spin.selectAll()
-            return
-        if not isinstance(value, tuple):
-            return
-        minutes, increment = value
-        if self._time_mode != "realtime":
-            self._apply_time_mode("realtime")
+        minutes, increment = self._preset_controls[str(key)]
         self._applying_state = True
         try:
             self.clock_spin.setValue(float(minutes))
             self.increment_spin.setValue(float(increment))
+            self.reminder_spin.setValue(default_reminder(minutes, increment))
+            self._reminder_touched = True
         finally:
             self._applying_state = False
-        self._sync_sliders_from_spins()
-        self._sync_preset_tiles()
-        self._update_time_controls()
         self._update_rules_note()
 
-    def _sync_preset_tiles(self) -> None:
-        key = time_preset_key(self.clock_spin.value(), self.increment_spin.value())
-        for preset_key, button in self.preset_buttons.items():
-            button.setChecked(preset_key == key)
-
-    def _update_time_controls(self) -> None:
-        self._sync_preset_tiles()
-        minutes = self.clock_spin.value()
-        increment = self.increment_spin.value()
-        category = time_category(minutes, increment)
-        if category == "unlimited":
-            text = tr("setup.current_time_untimed")
-        else:
-            text = tr(
-                "setup.current_time",
-                control=time_control_text(minutes, increment),
-                category=tr(f"time_category.{category}"),
-            )
-        self.time_category_label.setText(text)
-
-    def _sync_strength(self) -> None:
-        level = skill_to_strength(self.skill_spin.value())
-        self._applying_state = True
-        try:
-            for lv, button in self.strength_buttons.items():
-                button.setChecked(lv == level)
-        finally:
-            self._applying_state = False
-
-    def _on_strength_clicked(self, level: int) -> None:
+    def _on_clock_value_changed(self, *_args: object) -> None:
         if self._applying_state:
             return
-        self._applying_state = True
-        try:
-            self.skill_spin.setValue(strength_to_skill(level))
-        finally:
-            self._applying_state = False
-        self._sync_strength()
+        self._sync_type_combo()
+        self._update_rules_note()
 
-    def _on_skill_changed(self, _value: int) -> None:
-        if self._applying_state:
-            return
-        self._sync_strength()
+    def _on_reminder_changed(self, _value: float) -> None:
+        if not self._applying_state:
+            self._reminder_touched = True
 
     def _update_rules_note(self) -> None:
-        self.rules_note.setStyleSheet("color:#9f9d98;")
+        self.rules_note.setObjectName("SetupMuted")
+        self.rules_note.setStyleSheet("")
         if self.rule_combo.currentData() == "custom":
-            fen = self.fen_edit.text().strip()
-            if not valid_fen(fen):
-                rules = tr("setup.rules_custom")
-            elif not fen or fen == chess.STARTING_FEN:
-                rules = tr("setup.rules_standard")
-            else:
-                rules = tr("setup.rules_custom")
+            rules = tr("setup.rules_custom")
         else:
             rules = tr("setup.rules_standard")
         if self._time_mode == "realtime":
             time_text = tr(
                 "setup.rules_time_clock",
-                minutes=f"{self.clock_spin.value():g}",
-                increment=f"{self.increment_spin.value():g}",
+                minutes=self.clock_spin.value(),
+                increment=self.increment_spin.value(),
             )
-        elif self._time_mode == "unlimited":
-            time_text = tr("time_mode.unlimited")
         else:
             time_text = tr("time_mode.correspondence")
-        self.rules_note.setText(
-            tr("setup.rules_note", rules=rules, time=time_text)
-        )
+        self.rules_note.setText(tr("setup.rules_note", rules=rules, time=time_text))
 
     def _show_error(self, message: str) -> None:
         self.rules_note.setText(message)
-        self.rules_note.setStyleSheet("color:#fca5a5;")
+        self.rules_note.setStyleSheet("color:#fca5a5; font-weight:600;")
 
     def _start(self) -> None:
         if self.rule_combo.currentData() == "custom" and not valid_fen(

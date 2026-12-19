@@ -31,6 +31,9 @@ class SettingsTest(unittest.TestCase):
             settings.use_profile_params = False
             settings.skill_override = 7
             settings.time_override = 1.5
+            settings.depth_override = 12
+            settings.reasoning_override = "high"
+            settings.allow_resign_override = False
             settings.engine_prompt_suppressed = True
             settings.save(path)
 
@@ -53,6 +56,9 @@ class SettingsTest(unittest.TestCase):
             self.assertFalse(loaded.use_profile_params)
             self.assertEqual(loaded.skill_override, 7)
             self.assertEqual(loaded.time_override, 1.5)
+            self.assertEqual(loaded.depth_override, 12)
+            self.assertEqual(loaded.reasoning_override, "high")
+            self.assertFalse(loaded.allow_resign_override)
             self.assertTrue(loaded.engine_prompt_suppressed)
 
     def test_unknown_and_wrong_types_are_ignored(self) -> None:
@@ -171,11 +177,21 @@ class ConfigDefaultsTest(unittest.TestCase):
             loaded = AppSettings.load(path)
             self.assertEqual(loaded.time_mode, "realtime")
 
-    def test_invalid_time_mode_falls_back_to_unlimited(self) -> None:
+    def test_default_time_mode_is_correspondence(self) -> None:
+        settings = AppSettings()
+        self.assertEqual(settings.time_mode, "correspondence")
+
+    def test_invalid_time_mode_falls_back_to_correspondence(self) -> None:
         settings = AppSettings()
         settings.time_mode = "bullet"
         settings.ensure_defaults()
-        self.assertEqual(settings.time_mode, "unlimited")
+        self.assertEqual(settings.time_mode, "correspondence")
+
+    def test_legacy_unlimited_mode_migrates_to_correspondence(self) -> None:
+        settings = AppSettings()
+        settings.time_mode = "unlimited"
+        settings.ensure_defaults()
+        self.assertEqual(settings.time_mode, "correspondence")
 
     def test_old_custom_mode_migrates(self) -> None:
         settings = AppSettings()
@@ -188,14 +204,24 @@ class ConfigDefaultsTest(unittest.TestCase):
         settings.time_mode = "custom"
         settings.clock_minutes = 0.0
         settings.ensure_defaults()
-        self.assertEqual(settings.time_mode, "unlimited")
+        self.assertEqual(settings.time_mode, "correspondence")
 
-    def test_realtime_gets_default_clock_if_missing(self) -> None:
+    def test_realtime_gets_default_rapid_clock_if_missing(self) -> None:
         settings = AppSettings()
         settings.time_mode = "realtime"
         settings.clock_minutes = 0.0
+        settings.clock_increment = 0.0
         settings.ensure_defaults()
-        self.assertEqual(settings.clock_minutes, 5.0)
+        self.assertEqual(settings.clock_minutes, 10.0)
+        self.assertEqual(settings.clock_increment, 0.0)
+
+    def test_invalid_engine_overrides_are_normalised(self) -> None:
+        settings = AppSettings()
+        settings.depth_override = -3
+        settings.reasoning_override = "turbo"
+        settings.ensure_defaults()
+        self.assertEqual(settings.depth_override, 0)
+        self.assertEqual(settings.reasoning_override, "unsupported")
 
     def test_startup_prompt_suppression_defaults_off(self) -> None:
         self.assertFalse(AppSettings().engine_prompt_suppressed)

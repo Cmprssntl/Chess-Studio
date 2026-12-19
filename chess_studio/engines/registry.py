@@ -10,7 +10,7 @@ The UI only needs an engine id; this module turns it into a concrete
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..config import AppSettings, UCIProfile
 from ..i18n import tr
@@ -123,8 +123,16 @@ def create_engine(
     *,
     time_limit: float | None = None,
     skill_level: int | None = None,
+    depth: int | None = None,
+    reasoning: str | None = None,
+    allow_resign: bool | None = None,
 ) -> ChessEngine | None:
-    """Create an engine instance, or ``None`` for a human player."""
+    """Create an engine instance, or ``None`` for a human player.
+
+    Keyword overrides (``time_limit``, ``skill_level``, ``depth``,
+    ``reasoning``, ``allow_resign``) apply only to this game and never mutate
+    the saved profiles.
+    """
     if engine_id == "human":
         return None
     if engine_id.startswith("uci:"):
@@ -133,6 +141,7 @@ def create_engine(
             profile,
             time_limit=time_limit if time_limit is not None else settings.time_limit,
             skill_level=skill_level,
+            depth=depth,
         )
     if engine_id.startswith("llm:"):
         profile_id = engine_id.split(":", 1)[1]
@@ -141,7 +150,14 @@ def create_engine(
         )
         if profile is None:
             raise EngineUnavailable(tr("error.profile_missing", id=engine_id))
-        return LLMEngine(profile)
+        changes: dict[str, object] = {}
+        if reasoning is not None:
+            changes["reasoning"] = reasoning
+        if allow_resign is not None:
+            changes["allow_resign"] = bool(allow_resign)
+        if changes:
+            profile = replace(profile, **changes)
+        return LLMEngine(profile, skill_level=skill_level)
     if engine_id == "minimax":
         return MinimaxEngine(depth=2)
     if engine_id == "greedy":
