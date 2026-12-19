@@ -4,7 +4,8 @@ The dialog is a compact, conditional form:
 
 * rule dropdown (standard chess / custom board with a FEN field),
 * white and black engine pickers,
-* engine parameters shown only when a UCI or LLM engine is selected,
+* engine parameters shown only for selected UCI/LLM sides; when both sides are
+  engines (UCI/LLM) each side gets its own parameter panel,
 * game mode (real-time or correspondence, default correspondence),
 * for real-time games: preset type (default rapid 10+0), minutes/increment
   and the per-move reminder (0 disables it).
@@ -41,6 +42,7 @@ from ..game.setup import (
     DEFAULT_TIME_CONTROL,
     TIME_CONTROLS,
     TIME_MODES,
+    EngineParams,
     GameSetup,
     default_reminder,
     normalize_time_mode,
@@ -73,9 +75,6 @@ QLabel#SetupMuted {
     color: #8b93a5;
     font-size: 12px;
 }
-QLabel#SetupError {
-    color: #fca5a5;
-}
 QLabel#SetupSection {
     color: #aeb6c7;
     font-weight: 700;
@@ -86,6 +85,125 @@ QDoubleSpinBox#TimeSpin {
     min-width: 64px;
 }
 """
+
+
+def _param_kind(engine_id: str | None) -> str | None:
+    """Return ``uci``/``llm`` when *engine_id* has configurable parameters."""
+    if not engine_id:
+        return None
+    if engine_id.startswith("uci:"):
+        return "uci"
+    if engine_id.startswith("llm:"):
+        return "llm"
+    return None
+
+
+class _EngineParamPanel(QFrame):
+    """One side's per-game engine parameters (UCI and/or LLM rows)."""
+
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("SetupGroup")
+        self.kind: str | None = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("SetupSection")
+        self.title_label.hide()
+        layout.addWidget(self.title_label)
+
+        self.skill_row = QWidget()
+        skill_layout = QHBoxLayout(self.skill_row)
+        skill_layout.setContentsMargins(0, 0, 0, 0)
+        skill_layout.setSpacing(8)
+        self.skill_label = QLabel(tr("label.skill"))
+        self.skill_label.setObjectName("SetupFormLabel")
+        self.skill_spin = QSpinBox()
+        self.skill_spin.setRange(0, 20)
+        self.skill_spin.setToolTip(tr("tooltip.skill_override"))
+        skill_layout.addWidget(self.skill_label, 1)
+        skill_layout.addWidget(self.skill_spin)
+        layout.addWidget(self.skill_row)
+
+        self.uci_params = QWidget()
+        uci_layout = QHBoxLayout(self.uci_params)
+        uci_layout.setContentsMargins(0, 0, 0, 0)
+        uci_layout.setSpacing(8)
+        depth_label = QLabel(tr("setup.uci_depth"))
+        depth_label.setObjectName("SetupFormLabel")
+        uci_layout.addWidget(depth_label)
+        self.depth_spin = QSpinBox()
+        self.depth_spin.setRange(0, 60)
+        self.depth_spin.setToolTip(tr("tooltip.depth_override"))
+        uci_layout.addWidget(self.depth_spin)
+        uci_layout.addSpacing(8)
+        time_label = QLabel(tr("setup.uci_time"))
+        time_label.setObjectName("SetupFormLabel")
+        uci_layout.addWidget(time_label)
+        self.time_spin = QDoubleSpinBox()
+        self.time_spin.setRange(0.05, 30.0)
+        self.time_spin.setSingleStep(0.1)
+        self.time_spin.setDecimals(2)
+        self.time_spin.setSuffix(f" {tr('common.seconds')}")
+        self.time_spin.setToolTip(tr("tooltip.time_override"))
+        uci_layout.addWidget(self.time_spin)
+        uci_layout.addStretch(1)
+        layout.addWidget(self.uci_params)
+
+        self.llm_params = QWidget()
+        llm_layout = QHBoxLayout(self.llm_params)
+        llm_layout.setContentsMargins(0, 0, 0, 0)
+        llm_layout.setSpacing(8)
+        reasoning_label = QLabel(tr("setup.llm_reasoning"))
+        reasoning_label.setObjectName("SetupFormLabel")
+        llm_layout.addWidget(reasoning_label)
+        self.reasoning_combo = QComboBox()
+        for level in REASONING_LEVELS:
+            self.reasoning_combo.addItem(tr(f"reasoning.{level}"), level)
+        self.reasoning_combo.setToolTip(tr("tooltip.reasoning"))
+        llm_layout.addWidget(self.reasoning_combo)
+        llm_layout.addSpacing(8)
+        self.allow_resign_check = QCheckBox(tr("setup.llm_allow_resign"))
+        self.allow_resign_check.setToolTip(tr("tooltip.allow_resign"))
+        llm_layout.addWidget(self.allow_resign_check)
+        llm_layout.addStretch(1)
+        layout.addWidget(self.llm_params)
+
+        self.set_kind(None)
+
+    def set_kind(self, kind: str | None) -> bool:
+        self.kind = kind
+        active = kind in {"uci", "llm"}
+        self.setVisible(active)
+        self.skill_row.setVisible(active)
+        self.uci_params.setVisible(kind == "uci")
+        self.llm_params.setVisible(kind == "llm")
+        if kind == "llm":
+            self.skill_label.setText(tr("setup.skill"))
+        elif kind == "uci":
+            self.skill_label.setText(tr("label.skill"))
+        return active
+
+    def set_title_visible(self, visible: bool) -> None:
+        self.title_label.setVisible(visible)
+
+    def params_for(self, kind: str | None = None) -> EngineParams | None:
+        active_kind = kind or self.kind
+        if active_kind == "uci":
+            return EngineParams(
+                skill=self.skill_spin.value(),
+                time_limit=self.time_spin.value(),
+                depth=self.depth_spin.value(),
+            )
+        if active_kind == "llm":
+            return EngineParams(
+                skill=self.skill_spin.value(),
+                reasoning=self.reasoning_combo.currentData() or "unsupported",
+                allow_resign=self.allow_resign_check.isChecked(),
+            )
+        return None
 
 
 class GameSetupDialog(QDialog):
@@ -99,7 +217,7 @@ class GameSetupDialog(QDialog):
         self._preset_controls: dict[str, tuple[float, float]] = {}
         self.setObjectName("GameSetupDialog")
         self.setWindowTitle(tr("setup.title"))
-        self.resize(600, 620)
+        self.resize(640, 720)
         self.setStyleSheet(APP_STYLE + _SETUP_QSS)
         self._build()
         self._load(settings)
@@ -171,63 +289,24 @@ class GameSetupDialog(QDialog):
         for combo in (self.white_combo, self.black_combo):
             for option in engine_options(self.settings):
                 combo.addItem(option.name, option.id)
-            combo.currentIndexChanged.connect(self._on_engine_changed)
+        self.white_combo.currentIndexChanged.connect(
+            lambda _index: self._on_engine_changed(True)
+        )
+        self.black_combo.currentIndexChanged.connect(
+            lambda _index: self._on_engine_changed(False)
+        )
 
         # ------------------------------------------------ engine params
-        self.engine_panel = QFrame()
-        self.engine_panel.setObjectName("SetupGroup")
-        engine_layout = QGridLayout(self.engine_panel)
-        engine_layout.setContentsMargins(12, 10, 12, 10)
-        engine_layout.setHorizontalSpacing(8)
-        engine_layout.setVerticalSpacing(8)
-        engine_layout.setColumnStretch(3, 1)
-
-        self.skill_label = form_label("setup.skill")
-        engine_layout.addWidget(self.skill_label, 0, 0, 1, 2)
-        self.skill_spin = QSpinBox()
-        self.skill_spin.setRange(0, 20)
-        self.skill_spin.setToolTip(tr("tooltip.skill_override"))
-        engine_layout.addWidget(self.skill_spin, 0, 2)
-        engine_layout.setColumnStretch(3, 1)
-
-        self.uci_params = QWidget()
-        uci_layout = QHBoxLayout(self.uci_params)
-        uci_layout.setContentsMargins(0, 0, 0, 0)
-        uci_layout.setSpacing(8)
-        uci_layout.addWidget(form_label("setup.uci_depth"))
-        self.depth_spin = QSpinBox()
-        self.depth_spin.setRange(0, 60)
-        self.depth_spin.setToolTip(tr("tooltip.depth_override"))
-        uci_layout.addWidget(self.depth_spin)
-        uci_layout.addSpacing(8)
-        uci_layout.addWidget(form_label("setup.uci_time"))
-        self.time_spin = QDoubleSpinBox()
-        self.time_spin.setRange(0.05, 30.0)
-        self.time_spin.setSingleStep(0.1)
-        self.time_spin.setDecimals(2)
-        self.time_spin.setSuffix(f" {tr('common.seconds')}")
-        self.time_spin.setToolTip(tr("tooltip.time_override"))
-        uci_layout.addWidget(self.time_spin)
-        uci_layout.addStretch(1)
-        engine_layout.addWidget(self.uci_params, 1, 0, 1, 4)
-
-        self.llm_params = QWidget()
-        llm_layout = QHBoxLayout(self.llm_params)
-        llm_layout.setContentsMargins(0, 0, 0, 0)
-        llm_layout.setSpacing(8)
-        llm_layout.addWidget(form_label("setup.llm_reasoning"))
-        self.reasoning_combo = QComboBox()
-        for level in REASONING_LEVELS:
-            self.reasoning_combo.addItem(tr(f"reasoning.{level}"), level)
-        self.reasoning_combo.setToolTip(tr("tooltip.reasoning"))
-        llm_layout.addWidget(self.reasoning_combo)
-        llm_layout.addSpacing(8)
-        self.allow_resign_check = QCheckBox(tr("setup.llm_allow_resign"))
-        self.allow_resign_check.setToolTip(tr("tooltip.allow_resign"))
-        llm_layout.addWidget(self.allow_resign_check)
-        llm_layout.addStretch(1)
-        engine_layout.addWidget(self.llm_params, 2, 0, 1, 4)
+        self.engine_panel = QWidget()
+        engine_layout = QVBoxLayout(self.engine_panel)
+        engine_layout.setContentsMargins(0, 0, 0, 0)
+        engine_layout.setSpacing(8)
+        self.white_param_panel = _EngineParamPanel(tr("setup.white_params"))
+        self.black_param_panel = _EngineParamPanel(tr("setup.black_params"))
+        engine_layout.addWidget(self.white_param_panel)
+        engine_layout.addWidget(self.black_param_panel)
         layout.addWidget(self.engine_panel)
+        self._bind_active_aliases(self.white_param_panel)
 
         # ------------------------------------------------------ game mode
         mode_row = QHBoxLayout()
@@ -340,30 +419,15 @@ class GameSetupDialog(QDialog):
                 return profile
         return None
 
-    def _selected_ids(self) -> list[str]:
-        return [
-            self.white_combo.currentData() or "human",
-            self.black_combo.currentData() or "human",
-        ]
-
-    def _has_engine_kind(self, prefix: str) -> bool:
-        return any(eid.startswith(prefix) for eid in self._selected_ids())
-
-    def _selected_uci_profile(self) -> UCIProfile | None:
-        for eid in self._selected_ids():
-            if eid.startswith("uci:"):
-                profile = self._uci_profile(eid.split(":", 1)[1])
-                if profile is not None:
-                    return profile
-        return None
-
-    def _selected_llm_profile(self) -> LLMProfile | None:
-        for eid in self._selected_ids():
-            if eid.startswith("llm:"):
-                profile = self._llm_profile(eid.split(":", 1)[1])
-                if profile is not None:
-                    return profile
-        return None
+    def _bind_active_aliases(self, panel: _EngineParamPanel) -> None:
+        """Expose the single-active panel's widgets under the legacy names."""
+        self.skill_spin = panel.skill_spin
+        self.depth_spin = panel.depth_spin
+        self.time_spin = panel.time_spin
+        self.reasoning_combo = panel.reasoning_combo
+        self.allow_resign_check = panel.allow_resign_check
+        self.uci_params = panel.uci_params
+        self.llm_params = panel.llm_params
 
     # ----------------------------------------------------------------- data
     def _load(self, settings: AppSettings) -> None:
@@ -409,49 +473,85 @@ class GameSetupDialog(QDialog):
                 self.reminder_spin.setValue(default_reminder(minutes, increment))
                 self._reminder_touched = False
             self._sync_type_combo()
-            self._load_engine_defaults()
-            self._sync_fen_row()
             self._update_engine_visibility()
+            self._load_engine_defaults_for(True)
+            self._load_engine_defaults_for(False)
+            self._sync_fen_row()
             self._apply_time_mode(mode)
         finally:
             self._applying_state = False
         self._update_rules_note()
 
-    def _load_engine_defaults(self) -> None:
-        """Fill per-game engine parameters from the selected profiles."""
+    def _load_engine_defaults_for(self, white: bool) -> None:
+        """Fill per-game engine parameters from the selected side's profile."""
+        combo = self.white_combo if white else self.black_combo
+        panel = self.white_param_panel if white else self.black_param_panel
+        engine_id = combo.currentData() or ""
+        kind = _param_kind(engine_id)
         was_applying = self._applying_state
         self._applying_state = True
         try:
-            uci = self._selected_uci_profile()
-            llm = self._selected_llm_profile()
-            if uci is not None:
-                self.skill_spin.setValue(max(0, min(20, int(uci.skill_level))))
-                self.time_spin.setValue(max(0.05, float(uci.time_limit)))
-                self.depth_spin.setValue(max(0, min(60, int(uci.depth))))
-            elif llm is not None:
-                self.skill_spin.setValue(
+            if kind == "uci":
+                profile = self._uci_profile(engine_id.split(":", 1)[1])
+                if profile is not None:
+                    panel.skill_spin.setValue(
+                        max(0, min(20, int(profile.skill_level)))
+                    )
+                    panel.time_spin.setValue(max(0.05, float(profile.time_limit)))
+                    panel.depth_spin.setValue(max(0, min(60, int(profile.depth))))
+            elif kind == "llm":
+                profile = self._llm_profile(engine_id.split(":", 1)[1])
+                panel.skill_spin.setValue(
                     max(0, min(20, int(self.settings.skill_override)))
                 )
-            if llm is not None:
-                self.reasoning_combo.setCurrentIndex(
-                    max(0, self.reasoning_combo.findData(llm.reasoning))
-                )
-                self.allow_resign_check.setChecked(bool(llm.allow_resign))
+                if profile is not None:
+                    panel.reasoning_combo.setCurrentIndex(
+                        max(0, panel.reasoning_combo.findData(profile.reasoning))
+                    )
+                    panel.allow_resign_check.setChecked(bool(profile.allow_resign))
         finally:
             self._applying_state = was_applying
 
     def _current_setup(self) -> GameSetup:
         mode = self._time_mode
         realtime = mode == "realtime"
-        has_uci = self._has_engine_kind("uci:")
-        has_llm = self._has_engine_kind("llm:")
-        has_engine = has_uci or has_llm
+        white_id = self.white_combo.currentData() or "human"
+        black_id = self.black_combo.currentData() or "human"
+        white_kind = _param_kind(white_id)
+        black_kind = _param_kind(black_id)
+        white_active = white_kind is not None
+        black_active = black_kind is not None
+
+        white_params: EngineParams | None = None
+        black_params: EngineParams | None = None
+        override_skill: int | None = None
+        override_time: float | None = None
+        override_depth: int | None = None
+        override_reasoning: str | None = None
+        override_allow_resign: bool | None = None
+        if white_active and black_active:
+            # Both sides are engines: keep White and Black parameters separate.
+            white_params = self.white_param_panel.params_for(white_kind)
+            black_params = self.black_param_panel.params_for(black_kind)
+        elif white_active or black_active:
+            panel = (
+                self.white_param_panel if white_active else self.black_param_panel
+            )
+            kind = white_kind if white_active else black_kind
+            params = panel.params_for(kind)
+            if params is not None:
+                override_skill = params.skill
+                override_time = params.time_limit
+                override_depth = params.depth
+                override_reasoning = params.reasoning
+                override_allow_resign = params.allow_resign
+
         clock_minutes = self.clock_spin.value() if realtime else 0.0
         clock_increment = self.increment_spin.value() if realtime else 0.0
         reminder = self.reminder_spin.value() if realtime else 0.0
         return GameSetup(
-            white_engine=self.white_combo.currentData() or "human",
-            black_engine=self.black_combo.currentData() or "human",
+            white_engine=white_id,
+            black_engine=black_id,
             time_limit=self.time_spin.value(),
             time_mode=mode,
             clock_minutes=clock_minutes,
@@ -460,17 +560,13 @@ class GameSetupDialog(QDialog):
             start_fen=self.fen_edit.text().strip()
             if self.rule_combo.currentData() == "custom"
             else "",
-            override_skill=self.skill_spin.value() if has_engine else None,
-            override_time=self.time_spin.value() if has_uci else None,
-            override_depth=self.depth_spin.value() if has_uci else None,
-            override_reasoning=(
-                self.reasoning_combo.currentData() or "unsupported"
-                if has_llm
-                else None
-            ),
-            override_allow_resign=(
-                self.allow_resign_check.isChecked() if has_llm else None
-            ),
+            override_skill=override_skill,
+            override_time=override_time,
+            override_depth=override_depth,
+            override_reasoning=override_reasoning,
+            override_allow_resign=override_allow_resign,
+            white_params=white_params,
+            black_params=black_params,
         )
 
     def setup(self) -> GameSetup:
@@ -505,19 +601,26 @@ class GameSetupDialog(QDialog):
     def _reset_fen(self) -> None:
         self.fen_edit.setText(chess.STARTING_FEN)
 
-    def _on_engine_changed(self, _index: int) -> None:
+    def _on_engine_changed(self, white: bool) -> None:
         if self._applying_state:
             return
         self._update_engine_visibility()
-        self._load_engine_defaults()
+        self._load_engine_defaults_for(white)
         self._update_rules_note()
 
     def _update_engine_visibility(self) -> None:
-        uci = self._has_engine_kind("uci:")
-        llm = self._has_engine_kind("llm:")
-        self.engine_panel.setVisible(uci or llm)
-        self.uci_params.setVisible(uci)
-        self.llm_params.setVisible(llm)
+        white_kind = _param_kind(self.white_combo.currentData())
+        black_kind = _param_kind(self.black_combo.currentData())
+        white_active = self.white_param_panel.set_kind(white_kind)
+        black_active = self.black_param_panel.set_kind(black_kind)
+        both = white_active and black_active
+        self.white_param_panel.set_title_visible(both)
+        self.black_param_panel.set_title_visible(both)
+        self.engine_panel.setVisible(white_active or black_active)
+        if white_active:
+            self._bind_active_aliases(self.white_param_panel)
+        elif black_active:
+            self._bind_active_aliases(self.black_param_panel)
 
     def _on_time_mode_changed(self, _index: int) -> None:
         if self._applying_state:
@@ -617,7 +720,7 @@ class GameSetupDialog(QDialog):
 
     def _show_error(self, message: str) -> None:
         self.rules_note.setText(message)
-        self.rules_note.setStyleSheet("color:#fca5a5; font-weight:600;")
+        self.rules_note.setStyleSheet("color:#fca5a5; font-weight: 600;")
 
     def _start(self) -> None:
         if self.rule_combo.currentData() == "custom" and not valid_fen(

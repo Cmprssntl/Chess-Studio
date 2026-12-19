@@ -136,16 +136,23 @@ scripts/                 Stockfish downloader (Python + sh wrapper)
   - engine params shown only when a side is UCI or LLM: skill level (UCI skill and LLM
     strength prompt), UCI-only depth and per-move search time, LLM-only reasoning level
     and allow-resign checkbox; defaults are loaded from the selected profiles;
+  - when both sides are UCI/LLM engines, White and Black get separate parameter panels
+    (`white_params` / `black_params` on `GameSetup`, `EngineParams`); otherwise the
+    legacy shared override fields are used. The info card then lists White params and
+    Black params on separate lines;
   - game mode realtime/correspondence; in realtime a type dropdown lists Lichess
     controls `1+0 .. 30+20` plus custom (default rapid `10+0`). Selecting a preset fills
     minutes/increment and the reminder default (bullet 5s, blitz 10s, rapid 30s,
     classical 60s); selecting custom leaves them untouched. 0 disables the reminder.
   - `time_category()` uses estimate `minutes + increment * 2/3` (<3 bullet, <8 blitz,
     <25 rapid, else classical). `TIME_MODES` has only two entries now.
-  - Per-game overrides: `override_skill/time/depth/reasoning/allow_resign` on `GameSetup`,
-    `GameController` and `SavedGame`; applied in `engines/registry.create_engine()` via
-    profile copies so stored profiles are never mutated. `LLMEngine` receives
-    `skill_level` and adds `prompt.skill_level` to its system prompt.
+  - Per-game overrides: shared `override_skill/time/depth/reasoning/allow_resign` plus
+    per-side `white_params`/`black_params` (`EngineParams`) on `GameSetup`,
+    `GameController` and `SavedGame`; `GameController.params_for(color)` resolves them
+    per side and `engines/registry.create_engine()` applies them via profile copies so
+    stored profiles are never mutated. `LLMEngine` receives `skill_level` and adds
+    `prompt.skill_level` to its system prompt. Per-side dicts are also persisted in
+    `AppSettings.white_engine_params` / `black_engine_params` for fallback new games.
 - Clock: `GameClock` in `game/clock.py`; controller presses the clock on every move and
   starts/stops it on new game, pause/resume, undo, replay and game over. `MainWindow`'s
   200 ms `_on_clock_tick` updates the display, handles flag-fall loss and per-move reminder.

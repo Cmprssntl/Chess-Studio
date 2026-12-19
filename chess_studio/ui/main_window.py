@@ -55,7 +55,7 @@ from ..game.autosave import (
     annotation_to_dict,
 )
 from ..game.controller import GameController
-from ..game.setup import TIME_MODES, GameSetup, time_preset_key
+from ..game.setup import TIME_MODES, EngineParams, GameSetup, time_preset_key
 from ..game.workers import CallableWorker, CoachWorker
 from ..i18n import set_language, tr
 from .board_view import BoardView
@@ -666,6 +666,8 @@ class MainWindow(QMainWindow):
             and saved.override_depth is None
             and saved.override_reasoning is None
             and saved.override_allow_resign is None
+            and saved.white_params is None
+            and saved.black_params is None
         )
         if saved.override_skill is not None:
             self.settings.skill_override = saved.override_skill
@@ -677,6 +679,12 @@ class MainWindow(QMainWindow):
             self.settings.reasoning_override = saved.override_reasoning
         if saved.override_allow_resign is not None:
             self.settings.allow_resign_override = saved.override_allow_resign
+        self.settings.white_engine_params = (
+            saved.white_params.to_dict() if saved.white_params is not None else None
+        )
+        self.settings.black_engine_params = (
+            saved.black_params.to_dict() if saved.black_params is not None else None
+        )
         self.settings.setup_preset = (
             time_preset_key(saved.clock_minutes, saved.clock_increment)
             if realtime
@@ -756,6 +764,8 @@ class MainWindow(QMainWindow):
             override_depth=self.controller.override_depth,
             override_reasoning=self.controller.override_reasoning,
             override_allow_resign=self.controller.override_allow_resign,
+            white_params=self.controller.white_params,
+            black_params=self.controller.black_params,
             game_over_text=self._game_over_text,
             flipped=self.board_view.flipped,
             annotations=[
@@ -768,6 +778,16 @@ class MainWindow(QMainWindow):
             self.settings.time_mode
             if self.settings.time_mode in TIME_MODES
             else "correspondence"
+        )
+        white_params = (
+            EngineParams.from_dict(self.settings.white_engine_params)
+            if self.settings.white_engine_params
+            else None
+        )
+        black_params = (
+            EngineParams.from_dict(self.settings.black_engine_params)
+            if self.settings.black_engine_params
+            else None
         )
         return GameSetup(
             white_engine=self.settings.white_engine or "human",
@@ -783,6 +803,8 @@ class MainWindow(QMainWindow):
             override_depth=self.settings.depth_override,
             override_reasoning=self.settings.reasoning_override,
             override_allow_resign=self.settings.allow_resign_override,
+            white_params=white_params,
+            black_params=black_params,
         )
 
     def open_new_game_dialog(self) -> None:
@@ -832,6 +854,8 @@ class MainWindow(QMainWindow):
             and setup.override_depth is None
             and setup.override_reasoning is None
             and setup.override_allow_resign is None
+            and setup.white_params is None
+            and setup.black_params is None
         )
         if setup.override_skill is not None:
             self.settings.skill_override = setup.override_skill
@@ -843,6 +867,12 @@ class MainWindow(QMainWindow):
             self.settings.reasoning_override = setup.override_reasoning
         if setup.override_allow_resign is not None:
             self.settings.allow_resign_override = setup.override_allow_resign
+        self.settings.white_engine_params = (
+            setup.white_params.to_dict() if setup.white_params is not None else None
+        )
+        self.settings.black_engine_params = (
+            setup.black_params.to_dict() if setup.black_params is not None else None
+        )
         self.settings.setup_preset = (
             time_preset_key(effective_minutes, effective_increment)
             if realtime
@@ -883,6 +913,8 @@ class MainWindow(QMainWindow):
             override_depth=setup.override_depth,
             override_reasoning=setup.override_reasoning,
             override_allow_resign=setup.override_allow_resign,
+            white_params=setup.white_params,
+            black_params=setup.black_params,
             clock_minutes=effective_minutes,
             clock_increment=effective_increment,
         )
@@ -1928,45 +1960,62 @@ class MainWindow(QMainWindow):
             self._syncing_move_table = False
         self._update_replay_controls()
 
-    def _engine_params_summary(self, white: str, black: str) -> list[str]:
+    @staticmethod
+    def _engine_param_kind(engine_id: str) -> str | None:
+        if engine_id.startswith("uci:"):
+            return "uci"
+        if engine_id.startswith("llm:"):
+            return "llm"
+        return None
+
+    def _side_param_parts(self, color: bool, engine_id: str) -> list[str]:
+        kind = self._engine_param_kind(engine_id)
+        if kind is None:
+            return []
+        params = self.controller.params_for(color)
         parts: list[str] = []
-        has_engine = any(
-            eid not in {"", "human", "minimax", "greedy", "random"}
-            for eid in (white, black)
-        )
-        if not has_engine:
-            return parts
-        skill = self.controller.skill_level
-        if skill is not None:
-            parts.append(tr("game_info.skill", skill=skill))
-        has_uci = any(eid.startswith("uci:") for eid in (white, black))
-        has_llm = any(eid.startswith("llm:") for eid in (white, black))
-        if has_uci:
-            depth = self.controller.override_depth
-            if depth:
-                parts.append(tr("game_info.depth", depth=depth))
-            seconds = self.controller.override_time
-            if seconds is not None:
-                parts.append(
-                    tr("game_info.time_per_move", seconds=f"{seconds:g}")
-                )
-        if has_llm:
-            reasoning = self.controller.override_reasoning
-            if reasoning:
+        if kind == "uci":
+            if params.skill is not None:
+                parts.append(tr("game_info.skill", skill=params.skill))
+            if params.depth:
+                parts.append(tr("game_info.depth", depth=params.depth))
+            if params.time_limit is not None:
                 parts.append(
                     tr(
-                        "game_info.reasoning",
-                        reasoning=tr(f"reasoning.{reasoning}"),
+                        "game_info.time_per_move",
+                        seconds=f"{params.time_limit:g}",
                     )
                 )
-            resign = self.controller.override_allow_resign
-            if resign is not None:
-                parts.append(
-                    tr("game_info.resign_on")
-                    if resign
-                    else tr("game_info.resign_off")
+            return parts
+        if params.skill is not None:
+            parts.append(tr("game_info.skill", skill=params.skill))
+        if params.reasoning:
+            parts.append(
+                tr(
+                    "game_info.reasoning",
+                    reasoning=tr(f"reasoning.{params.reasoning}"),
                 )
+            )
+        if params.allow_resign is not None:
+            parts.append(
+                tr("game_info.resign_on")
+                if params.allow_resign
+                else tr("game_info.resign_off")
+            )
         return parts
+
+    def _engine_params_summary(self, white: str, black: str) -> list[str]:
+        white_parts = self._side_param_parts(chess.WHITE, white)
+        black_parts = self._side_param_parts(chess.BLACK, black)
+        if white_parts and black_parts:
+            return [
+                tr("game_info.white_params", params=" · ".join(white_parts)),
+                tr("game_info.black_params", params=" · ".join(black_parts)),
+            ]
+        parts = white_parts or black_parts
+        if parts:
+            return [tr("game_info.params", params=" · ".join(parts))]
+        return []
 
     def _update_game_info(self) -> None:
         if not hasattr(self, "game_info_label"):
@@ -1991,19 +2040,10 @@ class MainWindow(QMainWindow):
                 minutes=clock.minutes,
                 increment=clock.increment,
             )
-        elif self.settings.time_mode == "realtime":
-            time_text = tr("game_info.time_untimed")
         else:
             time_text = tr("game_info.time_untimed")
         lines.append(tr("game_info.time", time=time_text))
-        params = self._engine_params_summary(white, black)
-        if params:
-            lines.append(
-                tr(
-                    "game_info.params",
-                    params=" · ".join(params),
-                )
-            )
+        lines.extend(self._engine_params_summary(white, black))
         self.game_info_label.setText("\n".join(lines))
 
     def _update_engine_note(self) -> None:

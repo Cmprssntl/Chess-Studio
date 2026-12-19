@@ -164,6 +164,9 @@ class AppSettings:
     depth_override: int = 0
     reasoning_override: str = "unsupported"
     allow_resign_override: bool = True
+    # Separate per-side overrides when both sides are engines.
+    white_engine_params: dict[str, Any] | None = None
+    black_engine_params: dict[str, Any] | None = None
     # ------------------------------------------------------------- llm/coach
     stream_coach: bool = False
     # The startup "no UCI engine" prompt is never shown again once the user
@@ -220,6 +223,10 @@ class AppSettings:
         if self.reasoning_override not in valid_reasoning:
             self.reasoning_override = "unsupported"
         self.allow_resign_override = bool(self.allow_resign_override)
+        if not isinstance(self.white_engine_params, dict):
+            self.white_engine_params = None
+        if not isinstance(self.black_engine_params, dict):
+            self.black_engine_params = None
         self.engine_prompt_suppressed = bool(self.engine_prompt_suppressed)
 
     # ------------------------------------------------------------------ I/O

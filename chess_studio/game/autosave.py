@@ -17,6 +17,7 @@ from typing import Any
 import chess
 
 from .annotate import MoveAnnotation
+from .setup import EngineParams
 
 
 def autosave_path() -> Path:
@@ -75,6 +76,8 @@ class SavedGame:
     override_depth: int | None = None
     override_reasoning: str | None = None
     override_allow_resign: bool | None = None
+    white_params: EngineParams | None = None
+    black_params: EngineParams | None = None
     game_over_text: str = ""
     flipped: bool = False
     annotations: list[dict[str, Any] | None] = field(default_factory=list)
@@ -123,6 +126,12 @@ class SavedGame:
             "override_depth": self.override_depth,
             "override_reasoning": self.override_reasoning,
             "override_allow_resign": self.override_allow_resign,
+            "white_params": (
+                self.white_params.to_dict() if self.white_params is not None else None
+            ),
+            "black_params": (
+                self.black_params.to_dict() if self.black_params is not None else None
+            ),
             "game_over_text": self.game_over_text,
             "flipped": self.flipped,
             "annotations": list(self.annotations),
@@ -204,6 +213,8 @@ class SavedGame:
             override_depth=override_depth,
             override_reasoning=override_reasoning,
             override_allow_resign=override_allow_resign,
+            white_params=EngineParams.from_dict(raw.get("white_params")),
+            black_params=EngineParams.from_dict(raw.get("black_params")),
             game_over_text=str(raw.get("game_over_text") or ""),
             flipped=bool(raw.get("flipped", False)),
             annotations=annotations,

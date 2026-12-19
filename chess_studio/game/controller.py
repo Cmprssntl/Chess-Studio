@@ -20,6 +20,7 @@ from ..i18n import tr
 from .annotate import white_cp
 from .autosave import SavedGame
 from .clock import GameClock, format_clock
+from .setup import EngineParams
 from .workers import CallableWorker, EngineWorker
 
 
@@ -54,6 +55,8 @@ class GameController(QObject):
         self.override_depth: int | None = None
         self.override_reasoning: str | None = None
         self.override_allow_resign: bool | None = None
+        self.white_params: EngineParams | None = None
+        self.black_params: EngineParams | None = None
         self.clock = GameClock()
         self.start_fen = ""
         self._generation = 0
@@ -78,6 +81,8 @@ class GameController(QObject):
         override_depth: int | None = None,
         override_reasoning: str | None = None,
         override_allow_resign: bool | None = None,
+        white_params: EngineParams | None = None,
+        black_params: EngineParams | None = None,
         clock_minutes: float = 0.0,
         clock_increment: float = 0.0,
     ) -> None:
@@ -94,6 +99,8 @@ class GameController(QObject):
         )
         self.override_reasoning = override_reasoning
         self.override_allow_resign = override_allow_resign
+        self.white_params = white_params
+        self.black_params = black_params
         self.start_fen = fen or ""
 
         self._generation += 1
@@ -127,17 +134,31 @@ class GameController(QObject):
         self.clock_changed.emit()
         self._request_schedule(delay=50)
 
+    def params_for(self, color: bool) -> EngineParams:
+        """Effective per-game overrides for *color* (White is ``True``)."""
+        side = self.white_params if color == chess.WHITE else self.black_params
+        if side is not None:
+            return side
+        return EngineParams(
+            skill=self.skill_level,
+            time_limit=self.override_time,
+            depth=self.override_depth,
+            reasoning=self.override_reasoning,
+            allow_resign=self.override_allow_resign,
+        )
+
     def _create_engines(self) -> None:
         for color, engine_id in self.players.items():
+            params = self.params_for(color)
             try:
                 engine = create_engine(
                     engine_id,
                     self.settings,
-                    time_limit=self._engine_time_limit(engine_id),
-                    skill_level=self.skill_level,
-                    depth=self.override_depth,
-                    reasoning=self.override_reasoning,
-                    allow_resign=self.override_allow_resign,
+                    time_limit=self._engine_time_limit(engine_id, color),
+                    skill_level=params.skill,
+                    depth=params.depth,
+                    reasoning=params.reasoning,
+                    allow_resign=params.allow_resign,
                 )
             except Exception as exc:  # noqa: BLE001 - keep the GUI alive
                 self.error.emit(str(exc))
@@ -164,6 +185,8 @@ class GameController(QObject):
         self.override_depth = saved.override_depth
         self.override_reasoning = saved.override_reasoning
         self.override_allow_resign = saved.override_allow_resign
+        self.white_params = saved.white_params
+        self.black_params = saved.black_params
         self.start_fen = (
             saved.start_fen
             if saved.start_fen and saved.start_fen != chess.STARTING_FEN
@@ -439,7 +462,7 @@ class GameController(QObject):
         worker = EngineWorker(
             engine,
             self.board,
-            time_limit=self._engine_time_limit(engine_id),
+            time_limit=self._engine_time_limit(engine_id, self.board.turn),
             depth=None,
             parent=self,
         )
@@ -599,9 +622,15 @@ class GameController(QObject):
                 return ""
         return san
 
-    def _engine_time_limit(self, engine_id: str) -> float:
+    def _engine_time_limit(
+        self, engine_id: str, color: bool | None = None
+    ) -> float:
         """Per-move time: game override, else the UCI profile's fixed value."""
-        if self.override_time is not None:
+        if color is not None:
+            override = self.params_for(color).time_limit
+            if override is not None:
+                return override
+        elif self.override_time is not None:
             return self.override_time
         if engine_id.startswith("uci:"):
             profile = self.settings.uci_profile(engine_id.split(":", 1)[1])

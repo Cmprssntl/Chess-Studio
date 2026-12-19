@@ -335,5 +335,9 @@
   "game_info.time_per_move": "每步 {seconds} 秒",
   "game_info.reasoning": "推理 {reasoning}",
   "game_info.resign_on": "允许认输",
-  "game_info.resign_off": "不允许认输"
+  "game_info.resign_off": "不允许认输",
+  "setup.white_params": "白方参数",
+  "setup.black_params": "黑方参数",
+  "game_info.white_params": "白方参数：{params}",
+  "game_info.black_params": "黑方参数：{params}"
 }

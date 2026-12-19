@@ -7,6 +7,7 @@ import chess
 from chess_studio.game.setup import (
     TIME_CONTROLS,
     TIME_MODES,
+    EngineParams,
     GameSetup,
     default_reminder,
     normalize_time_mode,
@@ -92,6 +93,44 @@ class GameSetupTest(unittest.TestCase):
         self.assertEqual(skill_to_strength(20), 8)
         for level in range(1, 9):
             self.assertEqual(skill_to_strength(strength_to_skill(level)), level)
+
+    def test_engine_params_per_side(self) -> None:
+        white = EngineParams(skill=5, time_limit=0.3, depth=4)
+        black = EngineParams(skill=17, reasoning="high", allow_resign=False)
+        setup = GameSetup(
+            white_engine="uci:a",
+            black_engine="llm:b",
+            white_params=white,
+            black_params=black,
+        )
+        self.assertEqual(setup.params_for(chess.WHITE), white)
+        self.assertEqual(setup.params_for(chess.BLACK), black)
+        legacy = GameSetup(override_skill=9, override_time=0.6)
+        self.assertEqual(legacy.params_for(chess.WHITE).skill, 9)
+        self.assertAlmostEqual(legacy.params_for(chess.BLACK).time_limit, 0.6)
+
+    def test_engine_params_dict_round_trip(self) -> None:
+        params = EngineParams(
+            skill=12, time_limit=0.75, depth=10, reasoning="low", allow_resign=True
+        )
+        self.assertEqual(EngineParams.from_dict(params.to_dict()), params)
+        sanitized = EngineParams.from_dict(
+            {
+                "skill": 99,
+                "time_limit": -2,
+                "depth": -1,
+                "reasoning": "turbo",
+                "allow_resign": "yes",
+            }
+        )
+        self.assertIsNotNone(sanitized)
+        assert sanitized is not None
+        self.assertEqual(sanitized.skill, 20)
+        self.assertAlmostEqual(sanitized.time_limit, 0.01)
+        self.assertEqual(sanitized.depth, 0)
+        self.assertIsNone(sanitized.reasoning)
+        self.assertIsNone(sanitized.allow_resign)
+        self.assertIsNone(EngineParams.from_dict("bad"))
 
     def test_fen_validation(self) -> None:
         self.assertTrue(valid_fen(""))

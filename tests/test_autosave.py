@@ -13,6 +13,7 @@ from chess_studio.game.autosave import (
     annotation_from_dict,
     annotation_to_dict,
 )
+from chess_studio.game.setup import EngineParams
 
 
 class SavedGameTest(unittest.TestCase):
@@ -37,6 +38,10 @@ class SavedGameTest(unittest.TestCase):
             override_depth=16,
             override_reasoning="high",
             override_allow_resign=False,
+            white_params=EngineParams(skill=6, time_limit=0.2, depth=5),
+            black_params=EngineParams(
+                skill=18, reasoning="max", allow_resign=False
+            ),
             game_over_text="",
             flipped=True,
             annotations=[annotation_to_dict(good(delta_cp=20)), None, None],
@@ -61,6 +66,11 @@ class SavedGameTest(unittest.TestCase):
         self.assertEqual(loaded.override_depth, 16)
         self.assertEqual(loaded.override_reasoning, "high")
         self.assertFalse(loaded.override_allow_resign)
+        self.assertEqual(loaded.white_params, EngineParams(skill=6, time_limit=0.2, depth=5))
+        self.assertEqual(
+            loaded.black_params,
+            EngineParams(skill=18, reasoning="max", allow_resign=False),
+        )
         board = loaded.board()
         self.assertIsNotNone(board)
         assert board is not None
@@ -102,6 +112,8 @@ class SavedGameTest(unittest.TestCase):
         self.assertIsNone(loaded.override_depth)
         self.assertIsNone(loaded.override_reasoning)
         self.assertIsNone(loaded.override_allow_resign)
+        self.assertIsNone(loaded.white_params)
+        self.assertIsNone(loaded.black_params)
 
     def test_invalid_file_returns_none(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

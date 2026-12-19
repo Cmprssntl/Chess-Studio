@@ -335,5 +335,9 @@
   "game_info.time_per_move": "{seconds}s per move",
   "game_info.reasoning": "Reasoning {reasoning}",
   "game_info.resign_on": "Resigning allowed",
-  "game_info.resign_off": "Resigning disabled"
+  "game_info.resign_off": "Resigning disabled",
+  "setup.white_params": "White parameters",
+  "setup.black_params": "Black parameters",
+  "game_info.white_params": "White params: {params}",
+  "game_info.black_params": "Black params: {params}"
 }

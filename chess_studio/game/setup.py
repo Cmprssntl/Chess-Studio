@@ -42,6 +42,73 @@ DEFAULT_REMINDERS: dict[str, float] = {
 }
 
 
+_VALID_REASONING = {"unsupported", "off", "on", "low", "high", "max"}
+
+
+@dataclass(frozen=True)
+class EngineParams:
+    """Per-game parameter overrides for one engine side.
+
+    ``None`` fields mean "use the engine profile's configured value".  A
+    separate :class:`EngineParams` can be supplied for White and Black when
+    both sides are engines.
+    """
+
+    skill: int | None = None
+    time_limit: float | None = None
+    depth: int | None = None
+    reasoning: str | None = None
+    allow_resign: bool | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "skill": self.skill,
+            "time_limit": self.time_limit,
+            "depth": self.depth,
+            "reasoning": self.reasoning,
+            "allow_resign": self.allow_resign,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: object) -> EngineParams | None:
+        if not isinstance(raw, dict):
+            return None
+
+        def parse_int(key: str, low: int, high: int) -> int | None:
+            value = raw.get(key)
+            try:
+                parsed = int(value) if value is not None else None
+            except (TypeError, ValueError):
+                return None
+            return None if parsed is None else max(low, min(high, parsed))
+
+        def parse_float(key: str) -> float | None:
+            value = raw.get(key)
+            try:
+                parsed = float(value) if value is not None else None
+            except (TypeError, ValueError):
+                return None
+            return None if parsed is None else max(0.01, parsed)
+
+        reasoning_raw = raw.get("reasoning")
+        reasoning = (
+            str(reasoning_raw) if reasoning_raw in _VALID_REASONING else None
+        )
+        allow_resign_raw = raw.get("allow_resign")
+        allow_resign = (
+            bool(allow_resign_raw)
+            if isinstance(allow_resign_raw, bool)
+            else None
+        )
+        return cls(
+            skill=parse_int("skill", 0, 20),
+            time_limit=parse_float("time_limit"),
+            depth=parse_int("depth", 0, 60),
+            reasoning=reasoning,
+            allow_resign=allow_resign,
+        )
+
+
 @dataclass(frozen=True)
 class GameSetup:
     white_engine: str = "human"
@@ -59,6 +126,21 @@ class GameSetup:
     override_depth: int | None = None
     override_reasoning: str | None = None
     override_allow_resign: bool | None = None
+    # Separate overrides when both sides are UCI/LLM engines.
+    white_params: EngineParams | None = None
+    black_params: EngineParams | None = None
+
+    def params_for(self, white: bool) -> EngineParams:
+        side = self.white_params if white else self.black_params
+        if side is not None:
+            return side
+        return EngineParams(
+            skill=self.override_skill,
+            time_limit=self.override_time,
+            depth=self.override_depth,
+            reasoning=self.override_reasoning,
+            allow_resign=self.override_allow_resign,
+        )
 
     def fen(self) -> str:
         return self.start_fen.strip() or chess.STARTING_FEN

@@ -34,6 +34,20 @@ class SettingsTest(unittest.TestCase):
             settings.depth_override = 12
             settings.reasoning_override = "high"
             settings.allow_resign_override = False
+            settings.white_engine_params = {
+                "skill": 6,
+                "time_limit": 0.2,
+                "depth": 5,
+                "reasoning": None,
+                "allow_resign": None,
+            }
+            settings.black_engine_params = {
+                "skill": 18,
+                "time_limit": None,
+                "depth": None,
+                "reasoning": "high",
+                "allow_resign": False,
+            }
             settings.engine_prompt_suppressed = True
             settings.save(path)
 
@@ -59,6 +73,9 @@ class SettingsTest(unittest.TestCase):
             self.assertEqual(loaded.depth_override, 12)
             self.assertEqual(loaded.reasoning_override, "high")
             self.assertFalse(loaded.allow_resign_override)
+            self.assertEqual(loaded.white_engine_params["skill"], 6)
+            self.assertEqual(loaded.black_engine_params["reasoning"], "high")
+            self.assertFalse(loaded.black_engine_params["allow_resign"])
             self.assertTrue(loaded.engine_prompt_suppressed)
 
     def test_unknown_and_wrong_types_are_ignored(self) -> None:
@@ -219,9 +236,11 @@ class ConfigDefaultsTest(unittest.TestCase):
         settings = AppSettings()
         settings.depth_override = -3
         settings.reasoning_override = "turbo"
+        settings.white_engine_params = "bad"  # type: ignore[assignment]
         settings.ensure_defaults()
         self.assertEqual(settings.depth_override, 0)
         self.assertEqual(settings.reasoning_override, "unsupported")
+        self.assertIsNone(settings.white_engine_params)
 
     def test_startup_prompt_suppression_defaults_off(self) -> None:
         self.assertFalse(AppSettings().engine_prompt_suppressed)
