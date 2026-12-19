@@ -60,6 +60,7 @@ class SettingsDialog(QDialog):
         self.resize(720, 820)
         self.setStyleSheet(APP_STYLE)
         self._build()
+        self.stream_coach.setChecked(self.settings.stream_coach)
         self._refresh_uci_combo(self.settings.analysis_profile)
         self._refresh_llm_combo(self.settings.coach_profile)
 
@@ -96,6 +97,10 @@ class SettingsDialog(QDialog):
         general_form.addRow(tr("settings.analysis_profile"), self.analysis_combo)
         self.coach_combo = QComboBox()
         general_form.addRow(tr("settings.coach_profile"), self.coach_combo)
+
+        self.stream_coach = QCheckBox(tr("label.stream_coach"))
+        self.stream_coach.setToolTip(tr("tooltip.stream_coach"))
+        general_form.addRow("", self.stream_coach)
 
         path_label = QLabel(
             tr("label.config_path", path=settings_path_for_display())
@@ -164,6 +169,13 @@ class SettingsDialog(QDialog):
         self.uci_hash.setSingleStep(64)
         self.uci_hash.setSuffix(" MB")
         uci_form.addRow(tr("label.hash"), self.uci_hash)
+
+        self.uci_auto_resign = QSpinBox()
+        self.uci_auto_resign.setRange(0, 50)
+        self.uci_auto_resign.setSuffix(f" {tr('common.pawns')}")
+        self.uci_auto_resign.setSpecialValueText(tr("settings.auto_resign_off"))
+        self.uci_auto_resign.setToolTip(tr("tooltip.auto_resign"))
+        uci_form.addRow(tr("label.auto_resign"), self.uci_auto_resign)
         uci_layout.addLayout(uci_form)
 
         test_uci = QPushButton(tr("button.test_engine"))
@@ -238,6 +250,16 @@ class SettingsDialog(QDialog):
 
         self.llm_fallback = QCheckBox(tr("label.fallback"))
         llm_form.addRow("", self.llm_fallback)
+
+        self.llm_reasoning = QComboBox()
+        for level in ("unsupported", "off", "on", "low", "high", "max"):
+            self.llm_reasoning.addItem(tr(f"reasoning.{level}"), level)
+        self.llm_reasoning.setToolTip(tr("tooltip.reasoning"))
+        llm_form.addRow(tr("label.reasoning"), self.llm_reasoning)
+
+        self.llm_allow_resign = QCheckBox(tr("label.allow_resign"))
+        self.llm_allow_resign.setToolTip(tr("tooltip.allow_resign"))
+        llm_form.addRow("", self.llm_allow_resign)
         llm_layout.addLayout(llm_form)
 
         test_llm = QPushButton(tr("button.test_llm"))
@@ -337,6 +359,7 @@ class SettingsDialog(QDialog):
         self.uci_depth.setValue(profile.depth)
         self.uci_threads.setValue(profile.threads)
         self.uci_hash.setValue(profile.hash_mb)
+        self.uci_auto_resign.setValue(round(profile.auto_resign_cp / 100))
 
     def _load_llm_fields(self) -> None:
         profile = self._llm_profile()
@@ -354,6 +377,9 @@ class SettingsDialog(QDialog):
         self.llm_retries.setValue(profile.max_retries)
         self.llm_tokens.setValue(profile.max_tokens)
         self.llm_fallback.setChecked(profile.fallback_to_random)
+        index = self.llm_reasoning.findData(profile.reasoning)
+        self.llm_reasoning.setCurrentIndex(max(0, index))
+        self.llm_allow_resign.setChecked(profile.allow_resign)
 
     def _commit_uci(self, profile_id: str | None = None) -> None:
         profile = self._uci_profile(profile_id)
@@ -366,6 +392,7 @@ class SettingsDialog(QDialog):
         profile.depth = self.uci_depth.value()
         profile.threads = self.uci_threads.value()
         profile.hash_mb = self.uci_hash.value()
+        profile.auto_resign_cp = self.uci_auto_resign.value() * 100
         index = self.uci_combo.findData(profile.id)
         if index >= 0:
             self.uci_combo.setItemText(index, profile.name)
@@ -384,6 +411,8 @@ class SettingsDialog(QDialog):
         profile.max_retries = self.llm_retries.value()
         profile.max_tokens = self.llm_tokens.value()
         profile.fallback_to_random = self.llm_fallback.isChecked()
+        profile.reasoning = self.llm_reasoning.currentData() or "unsupported"
+        profile.allow_resign = self.llm_allow_resign.isChecked()
         index = self.llm_combo.findData(profile.id)
         if index >= 0:
             self.llm_combo.setItemText(index, profile.name)
@@ -560,6 +589,7 @@ class SettingsDialog(QDialog):
         if coach_id:
             self.settings.coach_profile = coach_id
         self.settings.language = self.language_combo.currentData() or "zh"
+        self.settings.stream_coach = self.stream_coach.isChecked()
         self.settings.ensure_defaults()
         self.settings.save()
         self.accept()

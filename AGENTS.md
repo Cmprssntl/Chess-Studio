@@ -86,28 +86,66 @@ the heavyweight Addons/WebEngine packages unless a feature truly requires them.
 ```text
 chess_studio/
   app.py                 QApplication entry, icon, excepthook
-  config.py              UCIProfile, LLMProfile, AppSettings, find_stockfish()
+  config.py              UCIProfile, LLMProfile, AppSettings, GameSetup defaults, find_stockfish()
   i18n.py                JSON loader + tr(); strings live in lang/*.json
   lang/                  zh.json, en.json (flat key -> text objects)
   engines/base.py        ChessEngine ABC, EngineResult, EngineError
   engines/uci.py         generic UCI adapter
-  engines/llm.py         LLMClient (openai/ollama/anthropic), prompts, parser, coach
+  engines/llm.py         LLMClient (openai/ollama/anthropic, streaming, reasoning), prompts, parser, coach
+  engines/download.py    Stockfish downloader (used by script and startup dialog)
   engines/builtin.py     Random / Greedy / Minimax + static evaluation
   engines/registry.py    engine_options(), create_engine()
   game/controller.py     game state machine and engine scheduling
   game/analysis.py       Stockfish analysis service (live analysis/hints)
   game/annotate.py       move quality thresholds, TrackedMove, PGN NAG helpers
   game/workers.py        EngineWorker, AnalysisWorker, CoachWorker, CallableWorker
-  ui/main_window.py      board + FEN strip + collapsible panel + replay controller
-  ui/board_view.py       BoardWidget subclass: input lock, hint/replay arrows,
-                         piece annotation + outcome badges (mated king, both kings on draw)
+  ui/main_window.py      board + FEN strip + panel + replay + clock + setup lock + startup UCI check
+  ui/board_view.py       BoardWidget subclass: input lock, on-board promotion picker,
+                         hint/replay arrows, piece annotation + outcome badges
   ui/collapsible.py      CollapsibleSection
+  ui/game_setup.py       GameSetupDialog (sides, FEN, time mode, clock, reminder, engine params)
   ui/settings_dialog.py  multi-profile UCI/LLM settings + tests
+  ui/toast.py            ToastBanner (auto-dismissing banner above the board)
   ui/widgets.py          EvalBar
   ui/theme.py            dark QSS
 tests/                   unittest suites
 scripts/                 Stockfish downloader (Python + sh wrapper)
 ```
+
+## Game flow and new-game rules
+
+- `MainWindow.open_new_game_dialog()` opens `GameSetupDialog`; `GameSetup` is applied to
+  `AppSettings` and passed to `GameController.new_game(...)`.
+- After a game starts, sides / time control / engine parameter widgets are locked
+  (`_set_setup_locked`); only starting a new game (or the menu / Ctrl+N) can change them.
+- `GameSetup.time_mode` is `realtime`, `correspondence` (no clock) or `custom`;
+  `AppSettings.time_mode` persists it (old configs with clock_minutes > 0 migrate to
+  `realtime`). Engine skill/time fields are prefilled from settings and always editable;
+  `use_profile_params` is deprecated/kept only for config compatibility.
+- Clock: `GameClock` in `game/clock.py`; controller presses the clock on every move and
+  starts/stops it on new game, pause/resume, undo, replay and game over. `MainWindow`'s
+  200 ms `_on_clock_tick` updates the display, handles flag-fall loss and per-move reminder.
+  Reminder uses `_show_toast(..., 3000, kind="warning", sound=True)` (beep + banner above
+  the board).
+- Promotion is chosen directly on the board: `BoardView._make_interactive_move()` stores
+  `_pending_promotion` for promotion moves, paints a vertical Q/R/B/N overlay anchored on
+  the destination square, and commits on click or Q/R/B/N key. It must not be cancellable
+  (clicks outside are ignored; only `set_board`/input disable clears it). `_find_move()`
+  must stay dialog-free because it is called during hover painting (defaults to queen).
+- Startup: 500 ms after the window opens, `_check_engine_on_startup()` asks if no UCI
+  engine is available: download Stockfish (background `CallableWorker`), open settings,
+  or postpone. Downloaded paths are written back into profiles with empty/missing paths,
+  but the game is NOT restarted; a 5 s toast announces the install. Choosing "No, I have
+  my own" sets `AppSettings.engine_prompt_suppressed` and persists it so the prompt never
+  appears again.
+- UCI auto-resign: `UCIProfile.auto_resign_cp` (default 1500 = 15 pawns, 0 disables).
+  Checked against the engine's own `EngineResult` in `_should_engine_resign()` and against
+  live analysis in `GameController.maybe_auto_resign()`.
+- LLM context/resign/reasoning/streaming: `GameController.llm_context()` feeds
+  `LLMEngine.context_provider` and `LLMCoach(... context=...)`; `LLMProfile.allow_resign`
+  gates the `RESIGN` instruction and `EngineResigned` handling; `LLMProfile.reasoning`
+  maps via `reasoning_params()`; `AppSettings.stream_coach` uses `CoachWorker.chunk`
+  (`LLMClient.chat_stream`) with automatic fallback to a normal request.
 
 ## UI structure
 
@@ -159,6 +197,9 @@ The FEN strip is always visible above the scroll area and has a copy button.
   piece-corner annotation badge, and its toggle in an offscreen smoke test.
 - New UI strings: add the key to both `lang/zh.json` and `lang/en.json`;
   `tests/test_i18n.py` enforces key parity and `tr()` literal coverage.
+- Clock/setup/LLM changes: extend `tests/test_clock.py`, `tests/test_setup.py`,
+  `tests/test_llm_engine.py`; UI setup/clock/startup/promotion/toast changes should be
+  checked in an offscreen smoke test.
 - Config field/profile migration: extend `tests/test_config.py`.
 - UI changes: run the offscreen smoke test and an engine-vs-engine session
   (below). Check that live analysis starts on a new game.
@@ -187,7 +228,9 @@ PY
 ## Known caveats
 
 - Undo in human-vs-engine games rewinds to the human's turn (one or two plies).
-- Promotion is auto-queen; extend `BoardView._find_move()` for a chooser.
+- Undo does not refund clock time; it just resyncs the side to move.
+- Game setup presets cover standard/blitz/rapid/odds/custom; chess variants (Chess960,
+  etc.) are not implemented.
 - `AnalysisService` uses a second Stockfish process so analysis does not block
   the playing engine. In very fast engine-vs-engine games some evals may be
   discarded as stale; the last settled position is still analyzed.

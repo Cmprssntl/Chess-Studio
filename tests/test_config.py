@@ -17,8 +17,21 @@ class SettingsTest(unittest.TestCase):
             settings.uci_profiles[0].skill_level = 7
             settings.llm_profiles[0].base_url = "http://localhost:1234/v1"
             settings.llm_profiles[0].model = "test-model"
+            settings.uci_profiles[0].auto_resign_cp = 800
+            settings.llm_profiles[1].reasoning = "high"
+            settings.llm_profiles[1].allow_resign = False
             settings.auto_analyse = False
             settings.show_annotations = False
+            settings.time_mode = "realtime"
+            settings.clock_minutes = 5.0
+            settings.clock_increment = 3.0
+            settings.move_reminder = 45.0
+            settings.start_fen = "4k3/8/8/8/8/8/8/4K3 w - - 0 1"
+            settings.stream_coach = True
+            settings.use_profile_params = False
+            settings.skill_override = 7
+            settings.time_override = 1.5
+            settings.engine_prompt_suppressed = True
             settings.save(path)
 
             loaded = AppSettings.load(path)
@@ -26,8 +39,21 @@ class SettingsTest(unittest.TestCase):
             self.assertEqual(loaded.uci_profiles[0].skill_level, 7)
             self.assertEqual(loaded.llm_profiles[0].base_url, "http://localhost:1234/v1")
             self.assertEqual(loaded.llm_profiles[0].model, "test-model")
+            self.assertEqual(loaded.uci_profiles[0].auto_resign_cp, 800)
+            self.assertEqual(loaded.llm_profiles[1].reasoning, "high")
+            self.assertFalse(loaded.llm_profiles[1].allow_resign)
             self.assertFalse(loaded.auto_analyse)
             self.assertFalse(loaded.show_annotations)
+            self.assertEqual(loaded.time_mode, "realtime")
+            self.assertEqual(loaded.clock_minutes, 5.0)
+            self.assertEqual(loaded.clock_increment, 3.0)
+            self.assertEqual(loaded.move_reminder, 45.0)
+            self.assertEqual(loaded.start_fen, "4k3/8/8/8/8/8/8/4K3 w - - 0 1")
+            self.assertTrue(loaded.stream_coach)
+            self.assertFalse(loaded.use_profile_params)
+            self.assertEqual(loaded.skill_override, 7)
+            self.assertEqual(loaded.time_override, 1.5)
+            self.assertTrue(loaded.engine_prompt_suppressed)
 
     def test_unknown_and_wrong_types_are_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,3 +140,42 @@ class SettingsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConfigDefaultsTest(unittest.TestCase):
+    def test_invalid_reasoning_is_normalised(self) -> None:
+        settings = AppSettings()
+        settings.llm_profiles[0].reasoning = "turbo"
+        settings.ensure_defaults()
+        self.assertEqual(settings.llm_profiles[0].reasoning, "unsupported")
+
+    def test_auto_resign_default_is_15_pawns(self) -> None:
+        self.assertEqual(AppSettings().uci_profiles[0].auto_resign_cp, 1500)
+
+    def test_negative_clock_values_are_clamped(self) -> None:
+        settings = AppSettings()
+        settings.clock_minutes = -5
+        settings.clock_increment = -1
+        settings.move_reminder = -3
+        settings.ensure_defaults()
+        self.assertEqual(settings.clock_minutes, 0.0)
+        self.assertEqual(settings.clock_increment, 0.0)
+        self.assertEqual(settings.move_reminder, 0.0)
+
+    def test_old_clock_config_infers_realtime_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text(
+                json.dumps({"clock_minutes": 5.0}), encoding="utf-8"
+            )
+            loaded = AppSettings.load(path)
+            self.assertEqual(loaded.time_mode, "realtime")
+
+    def test_invalid_time_mode_falls_back_to_correspondence(self) -> None:
+        settings = AppSettings()
+        settings.time_mode = "bullet"
+        settings.ensure_defaults()
+        self.assertEqual(settings.time_mode, "correspondence")
+
+    def test_startup_prompt_suppression_defaults_off(self) -> None:
+        self.assertFalse(AppSettings().engine_prompt_suppressed)

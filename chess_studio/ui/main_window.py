@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import time
 from pathlib import Path
 
 import chess
@@ -36,6 +37,7 @@ from PySide6.QtWidgets import (
 
 from ..config import AppSettings
 from ..engines.base import EngineResult
+from ..engines.download import download_stockfish
 from ..engines.llm import LLMCoach
 from ..engines.registry import (
     engine_name,
@@ -49,13 +51,17 @@ from ..game.annotate import (
     classify_move,
     pgn_to_text,
 )
+from ..game.clock import format_clock
 from ..game.controller import GameController
-from ..game.workers import CoachWorker
+from ..game.setup import TIME_MODES, GameSetup, preset_for_setup
+from ..game.workers import CallableWorker, CoachWorker
 from ..i18n import set_language, tr
 from .board_view import BoardView
 from .collapsible import CollapsibleSection
+from .game_setup import GameSetupDialog
 from .settings_dialog import SettingsDialog
 from .theme import APP_STYLE
+from .toast import ToastBanner
 from .widgets import EvalBar
 
 
@@ -78,6 +84,13 @@ class MainWindow(QMainWindow):
         self._syncing_move_table = False
         self._game_finished = False
         self._game_over_text = ""
+        self._setup_locked = False
+        self._startup_checked = False
+        self._download_worker: CallableWorker | None = None
+        self._move_started_at = time.monotonic()
+        self._reminder_warned = False
+        self._clock_timer = QTimer(self)
+        self._clock_timer.setInterval(200)
 
         set_language(settings.language)
         self.setWindowTitle(tr("app.window_title"))
@@ -99,10 +112,14 @@ class MainWindow(QMainWindow):
         )
 
         self._build_ui()
+        self.toast = ToastBanner(self)
         self._build_menu()
         self._connect_signals()
         self._refresh_all_combos()
         self.start_new_game()
+        self._clock_timer.timeout.connect(self._on_clock_tick)
+        self._clock_timer.start()
+        QTimer.singleShot(500, self._check_engine_on_startup)
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self) -> None:
@@ -288,7 +305,7 @@ class MainWindow(QMainWindow):
         row2.addStretch(1)
         self.start_button = QPushButton(tr("button.start_game"))
         self.start_button.setObjectName("Primary")
-        self.start_button.clicked.connect(self.start_new_game)
+        self.start_button.clicked.connect(self.open_new_game_dialog)
         row2.addWidget(self.start_button)
         section.body.addLayout(row2)
 
@@ -314,6 +331,35 @@ class MainWindow(QMainWindow):
         self.engine_note.setWordWrap(True)
         self.engine_note.setStyleSheet("color:#8b93a5;")
         section.body.addWidget(self.engine_note)
+
+        clock_card = QFrame()
+        clock_card.setObjectName("Card")
+        clock_layout = QHBoxLayout(clock_card)
+        clock_layout.setContentsMargins(10, 6, 10, 6)
+        clock_layout.setSpacing(8)
+        clock_title = QLabel(tr("label.clock"))
+        clock_title.setStyleSheet("color:#8b93a5; font-weight:700;")
+        self.white_clock_label = QLabel("—")
+        self.black_clock_label = QLabel("—")
+        mono = (
+            "font-family:'JetBrains Mono','DejaVu Sans Mono',monospace;"
+            "font-size:18px; font-weight:700; color:#cfd4df;"
+        )
+        self.white_clock_label.setStyleSheet(mono)
+        self.black_clock_label.setStyleSheet(mono)
+        self.clock_info = QLabel("")
+        self.clock_info.setStyleSheet("color:#8b93a5;")
+        clock_layout.addWidget(clock_title)
+        clock_layout.addWidget(QLabel(tr("side.white")))
+        clock_layout.addWidget(self.white_clock_label)
+        clock_layout.addSpacing(10)
+        clock_layout.addWidget(QLabel(tr("side.black")))
+        clock_layout.addWidget(self.black_clock_label)
+        clock_layout.addStretch(1)
+        clock_layout.addWidget(self.clock_info)
+        self.clock_card = clock_card
+        clock_card.setVisible(False)
+        section.body.addWidget(clock_card)
 
         self.white_combo.currentIndexChanged.connect(self._on_game_engine_changed)
         self.black_combo.currentIndexChanged.connect(self._on_game_engine_changed)
@@ -486,7 +532,7 @@ class MainWindow(QMainWindow):
         file_menu = self.menuBar().addMenu(tr("menu.file"))
         new_game = QAction(tr("menu.new_game"), self)
         new_game.setShortcut(QKeySequence.StandardKey.New)
-        new_game.triggered.connect(self.start_new_game)
+        new_game.triggered.connect(self.open_new_game_dialog)
         file_menu.addAction(new_game)
         save = QAction(tr("menu.save_pgn"), self)
         save.triggered.connect(self.save_pgn)
@@ -530,6 +576,7 @@ class MainWindow(QMainWindow):
         self.controller.thinking_changed.connect(self._on_thinking_changed)
         self.controller.error.connect(self._on_error)
         self.controller.paused_changed.connect(self._on_paused_changed)
+        self.controller.clock_changed.connect(self._on_clock_changed)
 
         self.analysis_service.result_ready.connect(self._on_analysis_result)
         self.analysis_service.evaluation_ready.connect(self._on_evaluation)
@@ -595,18 +642,112 @@ class MainWindow(QMainWindow):
             self._loading_combos = False
 
     # ----------------------------------------------------------- game flow
-    def start_new_game(self) -> None:
+    def _show_toast(
+        self,
+        text: str,
+        duration_ms: int,
+        *,
+        kind: str = "info",
+        sound: bool = False,
+    ) -> None:
+        if sound:
+            try:
+                QApplication.beep()
+            except Exception:
+                pass
+        self.toast.show_message(
+            text,
+            duration_ms=duration_ms,
+            kind=kind,
+            anchor=self.board_view,
+        )
+
+    def _setup_from_controls(self) -> GameSetup:
+        mode = (
+            self.settings.time_mode
+            if self.settings.time_mode in TIME_MODES
+            else "correspondence"
+        )
+        return GameSetup(
+            white_engine=self.white_combo.currentData() or "human",
+            black_engine=self.black_combo.currentData() or "human",
+            time_limit=self.time_spin.value(),
+            time_mode=mode,
+            clock_minutes=self.settings.clock_minutes,
+            clock_increment=self.settings.clock_increment,
+            move_reminder=self.settings.move_reminder,
+            start_fen=self.settings.start_fen,
+            override_skill=self.settings.skill_override,
+            override_time=self.time_spin.value(),
+        )
+
+    def open_new_game_dialog(self) -> None:
         if self._replay_active:
             self._exit_replay(resume=False, refresh=False)
-        white = self.white_combo.currentData() or "human"
-        black = self.black_combo.currentData() or "human"
+        dialog = GameSetupDialog(self.settings, self)
+        if dialog.exec() != GameSetupDialog.DialogCode.Accepted:
+            return
+        self.start_new_game(dialog.setup())
+
+    def _apply_setup_to_controls(self, setup: GameSetup) -> None:
+        self._loading_combos = True
+        try:
+            for combo, engine_id in (
+                (self.white_combo, setup.white_engine),
+                (self.black_combo, setup.black_engine),
+            ):
+                index = combo.findData(engine_id)
+                if index >= 0:
+                    combo.setCurrentIndex(index)
+        finally:
+            self._loading_combos = False
+        self.time_spin.setValue(setup.time_limit)
+
+    def _set_setup_locked(self, locked: bool) -> None:
+        self._setup_locked = locked
+        for widget in (self.white_combo, self.black_combo, self.time_spin):
+            widget.setEnabled(not locked)
+        if locked:
+            self.engine_status.setText(tr("status.locked"))
+        else:
+            self.engine_status.setText("")
+
+    def start_new_game(self, setup: GameSetup | None = None) -> None:
+        if self._replay_active:
+            self._exit_replay(resume=False, refresh=False)
+        if setup is None:
+            setup = self._setup_from_controls()
+        else:
+            self._apply_setup_to_controls(setup)
+        white = setup.white_engine or "human"
+        black = setup.black_engine or "human"
         if find_option(self.settings, white) is None:
             white = "human"
         if find_option(self.settings, black) is None:
             black = "human"
+        mode = setup.time_mode if setup.time_mode in TIME_MODES else "correspondence"
+        effective_minutes = (
+            0.0 if mode == "correspondence" else max(0.0, setup.clock_minutes)
+        )
+        effective_increment = (
+            0.0 if mode == "correspondence" else max(0.0, setup.clock_increment)
+        )
         self.settings.white_engine = white
         self.settings.black_engine = black
-        self.settings.time_limit = self.time_spin.value()
+        self.settings.time_limit = setup.time_limit
+        self.settings.time_mode = mode
+        self.settings.clock_minutes = effective_minutes
+        self.settings.clock_increment = effective_increment
+        self.settings.move_reminder = max(0.0, setup.move_reminder)
+        self.settings.start_fen = setup.start_fen.strip()
+        self.settings.use_profile_params = (
+            setup.override_skill is None and setup.override_time is None
+        )
+        if setup.override_skill is not None:
+            self.settings.skill_override = setup.override_skill
+        if setup.override_time is not None:
+            self.settings.time_override = setup.override_time
+        self.settings.setup_preset = preset_for_setup(setup)
         self.settings.auto_analyse = self.auto_analyse.isChecked()
         self.settings.save()
 
@@ -618,6 +759,8 @@ class MainWindow(QMainWindow):
         self._position_evals = {}
         self._game_finished = False
         self._game_over_text = ""
+        self._move_started_at = time.monotonic()
+        self._reminder_warned = False
         self.board_view.clear_hint()
         self.eval_bar.clear()
         self.eval_label.setText("—")
@@ -628,11 +771,23 @@ class MainWindow(QMainWindow):
         self.coach_status.setText("")
         self.analysis_status.setText(tr("status.waiting_analysis"))
         self.error_label.hide()
+        self.toast.hide()
 
-        self.controller.new_game(white, black)
+        start_fen = setup.fen() if setup.start_fen.strip() else None
+        self.controller.new_game(
+            white,
+            black,
+            start_fen,
+            override_time=setup.override_time,
+            override_skill=setup.override_skill,
+            clock_minutes=effective_minutes,
+            clock_increment=effective_increment,
+        )
+        self._set_setup_locked(True)
         self.eval_bar.set_flipped(self.board_view.flipped)
         self._update_board_outcome_badge(self.board)
         self._update_engine_note()
+        self._update_clock_display()
         self.statusBar().showMessage(
             tr(
                 "status.new_game",
@@ -660,6 +815,71 @@ class MainWindow(QMainWindow):
         if self._replay_active:
             self._exit_replay()
         self.controller.undo()
+
+    # ------------------------------------------------------ clock / reminder
+    def _on_clock_changed(self) -> None:
+        self._update_clock_display()
+
+    def _update_clock_display(self) -> None:
+        clock = self.controller.clock
+        if not clock.enabled:
+            self.clock_card.setVisible(False)
+            return
+        self.clock_card.setVisible(True)
+        mono = (
+            "font-family:'JetBrains Mono','DejaVu Sans Mono',monospace;"
+            "font-size:18px; font-weight:700; "
+        )
+        white_active = clock.running and clock.turn == chess.WHITE
+        black_active = clock.running and clock.turn == chess.BLACK
+        self.white_clock_label.setText(
+            format_clock(clock.remaining_ms(chess.WHITE))
+        )
+        self.black_clock_label.setText(
+            format_clock(clock.remaining_ms(chess.BLACK))
+        )
+        self.white_clock_label.setStyleSheet(
+            mono + ("color:#34d399;" if white_active else "color:#cfd4df;")
+        )
+        self.black_clock_label.setStyleSheet(
+            mono + ("color:#34d399;" if black_active else "color:#cfd4df;")
+        )
+        self.clock_info.setText(
+            tr(
+                "status.clock_info",
+                minutes=clock.minutes,
+                increment=clock.increment,
+            )
+        )
+
+    def _on_clock_tick(self) -> None:
+        if self._replay_active or self._game_finished or self.controller.paused:
+            return
+        if self.board.is_game_over():
+            return
+        clock = self.controller.clock
+        if clock.enabled:
+            flagged = clock.flagged()
+            if flagged is not None:
+                self.controller.flag_fall(flagged)
+                self._update_clock_display()
+                return
+            self._update_clock_display()
+        self._check_move_reminder()
+
+    def _check_move_reminder(self) -> None:
+        limit = self.settings.move_reminder
+        if limit <= 0 or self._reminder_warned:
+            return
+        elapsed = time.monotonic() - self._move_started_at
+        if elapsed >= limit:
+            self._reminder_warned = True
+            self._show_toast(
+                tr("status.move_reminder", seconds=elapsed, limit=limit),
+                3000,
+                kind="warning",
+                sound=True,
+            )
 
     # --------------------------------------------------------------- replay
     def _set_game_controls_enabled(self, enabled: bool) -> None:
@@ -1044,6 +1264,8 @@ class MainWindow(QMainWindow):
     def _on_position_changed(self, preserve_finished: bool = False) -> None:
         if self._replay_active:
             return
+        self._move_started_at = time.monotonic()
+        self._reminder_warned = False
         board = self.board
         self._sync_move_tracking()
         if not preserve_finished:
@@ -1086,12 +1308,15 @@ class MainWindow(QMainWindow):
             self.analysis_status.setText(tr("status.analysis_disabled"))
         self._update_engine_note()
         self._update_board_outcome_badge(board)
+        self._update_clock_display()
         if self._game_finished and self._game_over_text:
             self.turn_label.setText(self._game_over_text)
 
     def _on_move_made(self, move: chess.Move, interactive: bool) -> None:
         if self._replay_active:
             return
+        self._move_started_at = time.monotonic()
+        self._reminder_warned = False
         self._sync_move_tracking()
         self._refresh_move_table()
         self._update_annotation_label()
@@ -1109,6 +1334,7 @@ class MainWindow(QMainWindow):
         self.busy_bar.hide()
         self.statusBar().showMessage(tr("status.game_over", text=text), 10000)
         self.analysis_status.setText(tr("status.analysis_disabled"))
+        self._update_clock_display()
 
     def _on_thinking_changed(self, active: bool, text: str) -> None:
         self.thinking_label.setText(text)
@@ -1336,6 +1562,7 @@ class MainWindow(QMainWindow):
             f"{result.engine_name or 'Stockfish'} · {result.score_text()}"
         )
         self.analysis_status.setStyleSheet("color:#8b93a5;")
+        self.controller.maybe_auto_resign(result)
 
     def _on_analysis_failed(self, message: str) -> None:
         if self._replay_active:
@@ -1367,9 +1594,12 @@ class MainWindow(QMainWindow):
             analysis=analysis,
             question=question,
             last_move_san=self.controller.last_move_san(),
+            context=self.controller.llm_context(),
+            stream=self.settings.stream_coach,
             parent=self,
         )
         worker.answer_ready.connect(self._on_coach_answer)
+        worker.chunk.connect(self._on_coach_chunk)
         worker.failed.connect(self._on_coach_failed)
         worker.finished.connect(lambda w=worker: self._on_coach_finished(w))
         self._coach_worker = worker
@@ -1387,6 +1617,13 @@ class MainWindow(QMainWindow):
             return self._latest_analysis
         return None
 
+    def _on_coach_chunk(self, text: str) -> None:
+        if self._coach_worker is None or not text:
+            return
+        self.coach_view.insertPlainText(text)
+        bar = self.coach_view.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
     def _on_coach_answer(self, text: str) -> None:
         self.coach_view.setPlainText(text.strip())
         self.coach_status.setText("")
@@ -1399,6 +1636,82 @@ class MainWindow(QMainWindow):
         if worker is self._coach_worker:
             self._coach_worker = None
         worker.deleteLater()
+
+    # ---------------------------------------------------------- startup UCI
+    def _check_engine_on_startup(self) -> None:
+        if self._startup_checked:
+            return
+        self._startup_checked = True
+        if self.settings.engine_prompt_suppressed:
+            return
+        if self.settings.any_uci_available():
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(tr("startup.no_engine_title"))
+        box.setText(tr("startup.no_engine_text"))
+        download = box.addButton(
+            tr("startup.download"), QMessageBox.ButtonRole.AcceptRole
+        )
+        own = box.addButton(
+            tr("startup.own"), QMessageBox.ButtonRole.ActionRole
+        )
+        later = box.addButton(
+            tr("startup.later"), QMessageBox.ButtonRole.RejectRole
+        )
+        box.setDefaultButton(later)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is download:
+            self._start_stockfish_download()
+        elif clicked is own:
+            # Remember the choice so this prompt is never shown again.
+            self.settings.engine_prompt_suppressed = True
+            self.settings.save()
+            self.open_settings()
+
+    def _start_stockfish_download(self) -> None:
+        if self._download_worker is not None:
+            return
+        self.statusBar().showMessage(tr("startup.downloading"), 0)
+        self.engine_status.setText(tr("startup.downloading"))
+        worker = CallableWorker(download_stockfish, parent=self)
+        worker.result_ready.connect(self._on_download_done)
+        worker.failed.connect(self._on_download_failed)
+        worker.finished.connect(self._on_download_finished)
+        self._download_worker = worker
+        worker.start()
+
+    def _on_download_done(self, result: object) -> None:
+        path = str(result)
+        updated = False
+        for profile in self.settings.uci_profiles:
+            if not profile.path or not Path(profile.path).expanduser().is_file():
+                profile.path = path
+                updated = True
+        if not updated:
+            self.settings.uci_profiles[0].path = path
+        self.settings.save()
+        self._refresh_all_combos()
+        self.analysis_service.reset_engine()
+        self.hint_service.reset_engine()
+        self.controller.refresh_settings(self.settings)
+        self._update_engine_note()
+        self._set_setup_locked(self._setup_locked)
+        # Do not start a new game automatically; just announce the install.
+        done_text = tr("startup.download_done", path=path)
+        self._show_toast(done_text, 5000, kind="success")
+        self.statusBar().showMessage(done_text, 5000)
+
+    def _on_download_failed(self, message: str) -> None:
+        self._on_error(tr("startup.download_failed", detail=message))
+        self.engine_status.setText("")
+        self.statusBar().clearMessage()
+
+    def _on_download_finished(self) -> None:
+        worker, self._download_worker = self._download_worker, None
+        if worker is not None:
+            worker.deleteLater()
 
     # --------------------------------------------------------------- settings
     def open_settings(self) -> None:
@@ -1426,7 +1739,9 @@ class MainWindow(QMainWindow):
         self.annotation_label.setVisible(self.settings.show_annotations)
         self.annotation_legend.setVisible(self.settings.show_annotations)
         self._refresh_all_combos()
+        self._set_setup_locked(self._setup_locked)
         self._update_engine_note()
+        self._update_clock_display()
         self.statusBar().showMessage(tr("settings.saved"), 4000)
         self.request_analysis()
 
@@ -1524,7 +1839,18 @@ class MainWindow(QMainWindow):
         if missing:
             notes.append(tr("status.engine_missing"))
         self.engine_note.setText("　".join(notes))
-        self.engine_status.setText("")
+        if self._download_worker is not None:
+            self.engine_status.setText(tr("startup.downloading"))
+        elif self._setup_locked and not self.engine_status.text():
+            self.engine_status.setText(tr("status.locked"))
+        elif not self._setup_locked:
+            self.engine_status.setText("")
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        toast = getattr(self, "toast", None)
+        if toast is not None:
+            toast.reposition()
 
     def show_about(self) -> None:
         box = QMessageBox(self)
@@ -1540,6 +1866,8 @@ class MainWindow(QMainWindow):
         self.analysis_service.shutdown()
         self.hint_service.shutdown()
         workers = [self._coach_worker] if self._coach_worker else []
+        if self._download_worker is not None:
+            workers.append(self._download_worker)
         for worker in workers:
             if worker is not None and worker.isRunning():
                 worker.requestInterruption()

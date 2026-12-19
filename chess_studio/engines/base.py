@@ -24,6 +24,10 @@ class EngineUnavailable(EngineError):
     """Raised when the engine's runtime dependency is missing."""
 
 
+class EngineResigned(EngineError):
+    """Raised when an engine chooses to resign instead of playing a move."""
+
+
 @dataclass
 class EngineResult:
     """A move plus optional analysis, normalised for display.

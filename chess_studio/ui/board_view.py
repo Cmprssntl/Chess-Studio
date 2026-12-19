@@ -16,6 +16,10 @@ class BoardView(BoardWidget):
         super().__init__(parent, board)
         self.input_enabled = True
         self.show_legal_moves = True
+        # Promotion picker is painted directly on the board; it cannot be
+        # cancelled -- a piece must be chosen so the game can continue.
+        self._pending_promotion: tuple[int, int, chess.Color] | None = None
+        self._promotion_hover: int | None = None
         self._hint_move: chess.Move | None = None
         self._replay_move: chess.Move | None = None
         self._capture_square: int | None = None
@@ -25,16 +29,28 @@ class BoardView(BoardWidget):
         self._outcome_badges: list[tuple[str, int | None]] = []
         self.setMinimumSize(360, 360)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     # ------------------------------------------------------------------ API
+    def set_board(self, board: chess.Board) -> None:
+        self._pending_promotion = None
+        self._promotion_hover = None
+        super().set_board(board)
+
     def set_input_enabled(self, enabled: bool) -> None:
         self.input_enabled = bool(enabled)
         if not self.input_enabled:
+            self._pending_promotion = None
+            self._promotion_hover = None
             self._clear_selection()
         self.setCursor(
             Qt.CursorShape.ArrowCursor if enabled else Qt.CursorShape.ForbiddenCursor
         )
         self.update()
+
+    @property
+    def promotion_pending(self) -> bool:
+        return self._pending_promotion is not None
 
     @property
     def flipped(self) -> bool:
@@ -100,12 +116,51 @@ class BoardView(BoardWidget):
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
         if not self.input_enabled:
             return
+        if self._pending_promotion is not None:
+            if event.button() == Qt.MouseButton.LeftButton:
+                position = event.position()
+                for piece_type, cell in self._promotion_rects():
+                    if cell.contains(position):
+                        self._commit_promotion(piece_type)
+                        return
+            # Clicking anywhere else must not cancel the promotion.
+            return
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
+        if self._pending_promotion is not None:
+            position = event.position()
+            hover = None
+            for index, (_piece_type, cell) in enumerate(self._promotion_rects()):
+                if cell.contains(position):
+                    hover = index
+                    break
+            if hover != self._promotion_hover:
+                self._promotion_hover = hover
+                self.update()
+            return
+        super().mouseMoveEvent(event)
+
     def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
-        if not self.input_enabled:
+        if not self.input_enabled or self._pending_promotion is not None:
             return
         super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        if self._pending_promotion is not None:
+            shortcuts = {
+                Qt.Key.Key_Q: chess.QUEEN,
+                Qt.Key.Key_R: chess.ROOK,
+                Qt.Key.Key_B: chess.BISHOP,
+                Qt.Key.Key_N: chess.KNIGHT,
+            }
+            piece_type = shortcuts.get(event.key())
+            if piece_type is not None:
+                self._commit_promotion(piece_type)
+                return
+            # Escape and other keys are deliberately ignored while choosing.
+            return
+        super().keyPressEvent(event)
 
     def _find_move(self, from_sq: int, to_sq: int) -> chess.Move | None:
         candidates = [
@@ -115,12 +170,65 @@ class BoardView(BoardWidget):
         ]
         if not candidates:
             return None
-        # Auto-promote to a queen (the most common choice) instead of letting
-        # python-chess's arbitrary first move win.
+        # The actual piece is chosen in the on-board picker after the move is
+        # attempted; this method is also used while painting hover highlights.
         for move in candidates:
             if move.promotion == chess.QUEEN:
                 return move
         return candidates[0]
+
+    def _make_interactive_move(self, move: chess.Move) -> None:
+        if move.promotion:
+            self._pending_promotion = (
+                move.from_square,
+                move.to_square,
+                self._board.turn,
+            )
+            self._promotion_hover = None
+            self._clear_selection()
+            self.update()
+            return
+        self.play_move(move, animate=False, interactive=True)
+
+    def _promotion_rects(self) -> list[tuple[int, QRectF]]:
+        if self._pending_promotion is None:
+            return []
+        _from_sq, to_sq, _color = self._pending_promotion
+        rect = self._get_board_rect()
+        square_size = rect.width() / 8
+        row, col = self._renderer.get_visual_coordinates(to_sq, self._flipped)
+        # Promotion always lands on a back rank (visual row 0 or 7).  Stack
+        # the choices inward from that edge so they stay on the board.
+        direction = 1 if row <= 3 else -1
+        cells: list[tuple[int, QRectF]] = []
+        for index, piece_type in enumerate(
+            (chess.QUEEN, chess.ROOK, chess.BISHOP, chess.KNIGHT)
+        ):
+            cell_row = max(0, min(7, row + direction * index))
+            cells.append(
+                (
+                    piece_type,
+                    QRectF(
+                        rect.x() + col * square_size,
+                        rect.y() + cell_row * square_size,
+                        square_size,
+                        square_size,
+                    ),
+                )
+            )
+        return cells
+
+    def _commit_promotion(self, piece_type: int) -> None:
+        if self._pending_promotion is None:
+            return
+        from_sq, to_sq, _color = self._pending_promotion
+        self._pending_promotion = None
+        self._promotion_hover = None
+        move = chess.Move(from_sq, to_sq, promotion=piece_type)
+        if move in self._board.legal_moves:
+            self.play_move(move, animate=False, interactive=True)
+        else:
+            self.update()
 
     # ------------------------------------------------------------------ paint
     def paintEvent(self, event: QPaintEvent) -> None:
@@ -131,6 +239,7 @@ class BoardView(BoardWidget):
             and self._capture_square is None
             and self._piece_annotation is None
             and not self._outcome_badges
+            and self._pending_promotion is None
         ):
             return
         painter = QPainter(self)
@@ -194,7 +303,54 @@ class BoardView(BoardWidget):
             )
             self._draw_badge(painter, center, symbol, color, square_size * 0.22)
 
+        if self._pending_promotion is not None:
+            self._draw_promotion_overlay(painter, square_size)
+
         painter.end()
+
+    def _draw_promotion_overlay(self, painter: QPainter, square_size: float) -> None:
+        cells = self._promotion_rects()
+        if not cells or self._pending_promotion is None:
+            return
+        _from_sq, _to_sq, color = self._pending_promotion
+        backdrop = QRectF(cells[0][1])
+        for _piece_type, cell in cells[1:]:
+            backdrop = backdrop.united(cell)
+        margin = max(2.0, square_size * 0.05)
+        backdrop = backdrop.adjusted(-margin, -margin, margin, margin)
+        radius = max(4.0, square_size * 0.16)
+
+        painter.setPen(
+            QPen(QColor(47, 158, 127, 235), max(2.0, square_size * 0.045))
+        )
+        painter.setBrush(QColor(15, 17, 23, 242))
+        painter.drawRoundedRect(backdrop, radius, radius)
+
+        inset = max(2.0, square_size * 0.05)
+        for index, (piece_type, cell) in enumerate(cells):
+            if index == self._promotion_hover:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(47, 158, 127, 165))
+                painter.drawRoundedRect(
+                    cell.adjusted(inset, inset, -inset, -inset),
+                    radius * 0.7,
+                    radius * 0.7,
+                )
+            piece = chess.Piece(piece_type, color)
+            code = ("w" if color == chess.WHITE else "b") + piece.symbol().upper()
+            renderer = self._renderer.piece_renderers.get(code)
+            if renderer is None:
+                continue
+            piece_margin = square_size * 0.08
+            renderer.render(
+                painter,
+                cell.adjusted(
+                    piece_margin,
+                    piece_margin,
+                    -piece_margin,
+                    -piece_margin,
+                ),
+            )
 
     def _square_center(self, square: int) -> QPointF:
         rect = self._get_board_rect()

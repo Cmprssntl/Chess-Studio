@@ -20,13 +20,21 @@ import re
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterator
+from contextlib import closing
 from typing import Any
 
 import chess
 
 from ..config import LLMProfile
 from ..i18n import tr
-from .base import ChessEngine, EngineError, EngineResult, EngineUnavailable
+from .base import (
+    ChessEngine,
+    EngineError,
+    EngineResigned,
+    EngineResult,
+    EngineUnavailable,
+)
 
 _UCI_RE = re.compile(
     r"(?<![A-Za-z0-9])([a-h][1-8][a-h][1-8][qrbnQRBN]?)(?![A-Za-z0-9])"
@@ -41,6 +49,38 @@ _CHOICE_RE = re.compile(
     r"([a-h][1-8][a-h][1-8][qrbnQRBN]?)",
     re.IGNORECASE,
 )
+_RESIGN_RE = re.compile(r"\bRESIGN\b|认输")
+
+REASONING_LEVELS = ("unsupported", "off", "on", "low", "high", "max")
+
+
+def is_resign_answer(text: str) -> bool:
+    """Whether a model answer asks to resign (``RESIGN`` or ``认输``)."""
+    return bool(_RESIGN_RE.search(text or ""))
+
+
+def reasoning_params(provider: str, level: str) -> dict[str, Any]:
+    """Provider-specific payload keys for a reasoning level.
+
+    ``unsupported`` and ``off`` produce no keys (the provider default), while
+    enabled levels map onto each API's own vocabulary.
+    """
+    if level not in REASONING_LEVELS or level == "unsupported":
+        return {}
+    provider = provider.lower()
+    if level == "off":
+        # OpenAI-compatible and Anthropic APIs disable reasoning by omission;
+        # Ollama has an explicit switch.
+        return {"think": False} if provider == "ollama" else {}
+    if provider == "anthropic":
+        budget = {"on": 2048, "low": 1024, "high": 4096, "max": 8192}[level]
+        return {"thinking": {"type": "enabled", "budget_tokens": budget}}
+    if provider == "ollama":
+        if level == "on":
+            return {"think": True}
+        return {"think": "low" if level == "low" else "high"}
+    effort = {"on": "medium", "low": "low", "high": "high", "max": "high"}[level]
+    return {"reasoning_effort": effort}
 
 
 class LLMClient:
@@ -120,17 +160,85 @@ class LLMClient:
             return self._chat_anthropic(messages)
         return self._chat_openai(messages)
 
+    def chat_stream(
+        self,
+        messages: list[dict[str, str]],
+        on_delta: Callable[[str], None],
+    ) -> str:
+        """Stream a chat answer, calling *on_delta* for every text chunk."""
+        provider = self.profile.provider.lower()
+        if provider == "ollama":
+            return self._stream_ollama(messages, on_delta)
+        if provider == "anthropic":
+            return self._stream_anthropic(messages, on_delta)
+        return self._stream_openai(messages, on_delta)
+
+    # -------------------------------------------------------------- payloads
+    def _openai_payload(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self.profile.model,
+            "messages": messages,
+            "temperature": float(self.profile.temperature),
+            "max_tokens": int(self.profile.max_tokens),
+            "stream": False,
+        }
+        payload.update(
+            reasoning_params(self.profile.provider, self.profile.reasoning)
+        )
+        return payload
+
+    def _ollama_payload(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self.profile.model,
+            "messages": messages,
+            "stream": False,
+            "options": {
+                "temperature": float(self.profile.temperature),
+                "num_predict": int(self.profile.max_tokens),
+            },
+        }
+        payload.update(
+            reasoning_params(self.profile.provider, self.profile.reasoning)
+        )
+        return payload
+
+    def _anthropic_payload(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+        system_parts = [
+            item.get("content", "")
+            for item in messages
+            if item.get("role") == "system"
+        ]
+        anthropic_messages = [
+            item for item in messages if item.get("role") != "system"
+        ]
+        max_tokens = int(self.profile.max_tokens)
+        temperature = float(self.profile.temperature)
+        extra = reasoning_params(
+            self.profile.provider, self.profile.reasoning
+        )
+        thinking = extra.get("thinking")
+        if isinstance(thinking, dict) and thinking.get("type") == "enabled":
+            budget = int(thinking.get("budget_tokens", 1024))
+            max_tokens = max(max_tokens, budget + 1024)
+            # Extended thinking only accepts the provider's default temperature.
+            temperature = 1.0
+        payload: dict[str, Any] = {
+            "model": self.profile.model,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "system": "\n".join(system_parts),
+            "messages": anthropic_messages,
+            "stream": False,
+        }
+        payload.update(extra)
+        return payload
+
+    # ----------------------------------------------------------- non-stream
     def _chat_openai(self, messages: list[dict[str, str]]) -> str:
         data = self._request(
             self._endpoint("chat/completions"),
             method="POST",
-            payload={
-                "model": self.profile.model,
-                "messages": messages,
-                "temperature": float(self.profile.temperature),
-                "max_tokens": int(self.profile.max_tokens),
-                "stream": False,
-            },
+            payload=self._openai_payload(messages),
         )
         try:
             content = data["choices"][0]["message"].get("content", "")
@@ -144,15 +252,7 @@ class LLMClient:
         data = self._request(
             self._endpoint("api/chat"),
             method="POST",
-            payload={
-                "model": self.profile.model,
-                "messages": messages,
-                "stream": False,
-                "options": {
-                    "temperature": float(self.profile.temperature),
-                    "num_predict": int(self.profile.max_tokens),
-                },
-            },
+            payload=self._ollama_payload(messages),
         )
         try:
             if isinstance(data.get("message"), dict):
@@ -164,38 +264,150 @@ class LLMClient:
             ) from exc
 
     def _chat_anthropic(self, messages: list[dict[str, str]]) -> str:
-        system_parts = [
-            item.get("content", "")
-            for item in messages
-            if item.get("role") == "system"
-        ]
-        anthropic_messages = [
-            item for item in messages if item.get("role") != "system"
-        ]
         data = self._request(
             self._endpoint("messages"),
             method="POST",
-            payload={
-                "model": self.profile.model,
-                "max_tokens": int(self.profile.max_tokens),
-                "temperature": float(self.profile.temperature),
-                "system": "\n".join(system_parts),
-                "messages": anthropic_messages,
-            },
+            payload=self._anthropic_payload(messages),
         )
         try:
             parts = data.get("content", [])
             if isinstance(parts, list):
-                return "".join(
+                text = "".join(
                     str(part.get("text", ""))
                     for part in parts
-                    if isinstance(part, dict)
+                    if isinstance(part, dict) and part.get("type", "text") == "text"
                 ).strip()
+                if text:
+                    return text
         except (AttributeError, TypeError) as exc:
             raise EngineError(
                 tr("llm.bad_response", detail=str(data)[:300])
             ) from exc
         raise EngineError(tr("llm.bad_response", detail=str(data)[:300]))
+
+    # -------------------------------------------------------------- streaming
+    def _open_stream(self, url: str, payload: dict[str, Any]):
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(
+            url, data=data, headers=self._headers(), method="POST"
+        )
+        try:
+            return urllib.request.urlopen(request, timeout=self.profile.timeout)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:500]
+            raise EngineError(
+                tr("llm.http_error", code=exc.code, detail=detail)
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise EngineUnavailable(
+                tr("llm.connect_error", url=url, reason=exc.reason)
+            ) from exc
+        except TimeoutError as exc:
+            raise EngineError(
+                tr("llm.timeout", seconds=self.profile.timeout)
+            ) from exc
+
+    @staticmethod
+    def _iter_sse_text(response) -> Iterator[dict[str, Any]]:
+        """Yield parsed JSON objects from ``data:`` lines (OpenAI/Anthropic)."""
+        for raw in response:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            body = line[5:].strip()
+            if not body or body == "[DONE]":
+                if body == "[DONE]":
+                    return
+                continue
+            try:
+                item = json.loads(body)
+            except ValueError:
+                continue
+            if isinstance(item, dict):
+                yield item
+
+    def _stream_openai(
+        self,
+        messages: list[dict[str, str]],
+        on_delta: Callable[[str], None],
+    ) -> str:
+        payload = self._openai_payload(messages)
+        payload["stream"] = True
+        parts: list[str] = []
+        with closing(self._open_stream(self._endpoint("chat/completions"), payload)) as response:
+            for item in self._iter_sse_text(response):
+                try:
+                    choices = item["choices"]
+                    delta = choices[0].get("delta") or {}
+                except (KeyError, IndexError, TypeError):
+                    continue
+                text = delta.get("content") or ""
+                if text:
+                    parts.append(str(text))
+                    on_delta(str(text))
+        answer = "".join(parts).strip()
+        if not answer:
+            raise EngineError(tr("llm.bad_response", detail="empty stream"))
+        return answer
+
+    def _stream_ollama(
+        self,
+        messages: list[dict[str, str]],
+        on_delta: Callable[[str], None],
+    ) -> str:
+        payload = self._ollama_payload(messages)
+        payload["stream"] = True
+        parts: list[str] = []
+        with closing(self._open_stream(self._endpoint("api/chat"), payload)) as response:
+            for raw in response:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                message = item.get("message")
+                text = ""
+                if isinstance(message, dict):
+                    text = str(message.get("content") or "")
+                elif item.get("response"):
+                    text = str(item.get("response"))
+                if text:
+                    parts.append(text)
+                    on_delta(text)
+                if item.get("done"):
+                    break
+        answer = "".join(parts).strip()
+        if not answer:
+            raise EngineError(tr("llm.bad_response", detail="empty stream"))
+        return answer
+
+    def _stream_anthropic(
+        self,
+        messages: list[dict[str, str]],
+        on_delta: Callable[[str], None],
+    ) -> str:
+        payload = self._anthropic_payload(messages)
+        payload["stream"] = True
+        parts: list[str] = []
+        with closing(self._open_stream(self._endpoint("messages"), payload)) as response:
+            for item in self._iter_sse_text(response):
+                if item.get("type") != "content_block_delta":
+                    continue
+                delta = item.get("delta")
+                if not isinstance(delta, dict):
+                    continue
+                text = delta.get("text") or ""
+                if delta.get("type") == "text_delta" and text:
+                    parts.append(str(text))
+                    on_delta(str(text))
+        answer = "".join(parts).strip()
+        if not answer:
+            raise EngineError(tr("llm.bad_response", detail="empty stream"))
+        return answer
 
     def list_models(self) -> list[str]:
         provider = self.profile.provider.lower()
@@ -317,12 +529,33 @@ def parse_uci_move(text: str, board: chess.Board) -> chess.Move | None:
 
 
 class LLMEngine(ChessEngine):
-    def __init__(self, profile: LLMProfile, *, seed: int | None = None) -> None:
+    def __init__(
+        self,
+        profile: LLMProfile,
+        *,
+        seed: int | None = None,
+        context_provider: Callable[[], str] | None = None,
+    ) -> None:
         self.profile = profile
         self.id = f"llm:{profile.id}"
         self.name = profile.name or "LLM"
         self.client = LLMClient(profile)
         self._rng = random.Random(seed)
+        self.context_provider = context_provider
+
+    def _context(self) -> str:
+        if self.context_provider is None:
+            return "-"
+        try:
+            return self.context_provider() or "-"
+        except Exception:  # noqa: BLE001 - context must never break a move
+            return "-"
+
+    def _system_prompt(self) -> str:
+        text = tr("prompt.move_system")
+        if self.profile.allow_resign:
+            text = f"{text}\n{tr('prompt.move_resign')}"
+        return text
 
     def _messages(
         self, board: chess.Board, *, correction: str | None = None
@@ -339,9 +572,10 @@ class LLMEngine(ChessEngine):
             history=history,
             board=board,
             legal=legal,
+            context=self._context(),
         )
         messages = [
-            {"role": "system", "content": tr("prompt.move_system")},
+            {"role": "system", "content": self._system_prompt()},
             {"role": "user", "content": user},
         ]
         if correction:
@@ -384,6 +618,8 @@ class LLMEngine(ChessEngine):
                     )
                 raise
             raw_answers.append(answer)
+            if self.profile.allow_resign and is_resign_answer(answer):
+                raise EngineResigned(tr("llm.resigned"))
             move = parse_uci_move(answer, board)
             if move is not None:
                 return EngineResult(
@@ -432,14 +668,15 @@ class LLMCoach:
         self.profile = profile
         self.client = LLMClient(profile)
 
-    def explain(
+    def _messages(
         self,
         board: chess.Board,
         *,
         analysis: EngineResult | None = None,
         question: str = "",
         last_move_san: str = "",
-    ) -> str:
+        context: str = "",
+    ) -> list[dict[str, str]]:
         history = " ".join(_history_san(board)) or "-"
         side = tr("side.white") if board.turn == chess.WHITE else tr("side.black")
         engine_block = ""
@@ -451,16 +688,56 @@ class LLMCoach:
                 f"Depth: {analysis.depth or '-'}"
             )
         user_question = question.strip() or tr("prompt.coach_question")
+        context_block = f"\nGame context:\n{context}" if context else ""
         prompt = (
             f"FEN: {board.fen()}\nSide to move: {side}\n"
             f"History (SAN): {history}\nLast move: {last_move_san or '-'}\n"
-            f"{engine_block}\n\nBoard:\n{board}\n\nQuestion: {user_question}"
+            f"{engine_block}{context_block}\n\nBoard:\n{board}\n\n"
+            f"Question: {user_question}"
         )
+        return [
+            {"role": "system", "content": tr("prompt.coach_system")},
+            {"role": "user", "content": prompt},
+        ]
+
+    def explain(
+        self,
+        board: chess.Board,
+        *,
+        analysis: EngineResult | None = None,
+        question: str = "",
+        last_move_san: str = "",
+        context: str = "",
+    ) -> str:
         return self.client.chat(
-            [
-                {"role": "system", "content": tr("prompt.coach_system")},
-                {"role": "user", "content": prompt},
-            ]
+            self._messages(
+                board,
+                analysis=analysis,
+                question=question,
+                last_move_san=last_move_san,
+                context=context,
+            )
+        )
+
+    def explain_stream(
+        self,
+        board: chess.Board,
+        on_delta: Callable[[str], None],
+        *,
+        analysis: EngineResult | None = None,
+        question: str = "",
+        last_move_san: str = "",
+        context: str = "",
+    ) -> str:
+        return self.client.chat_stream(
+            self._messages(
+                board,
+                analysis=analysis,
+                question=question,
+                last_move_san=last_move_san,
+                context=context,
+            ),
+            on_delta,
         )
 
 

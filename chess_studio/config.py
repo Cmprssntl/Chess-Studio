@@ -76,6 +76,9 @@ class UCIProfile:
     depth: int = 0  # 0 => use time_limit instead of a fixed depth
     threads: int = 1
     hash_mb: int = 128
+    # Resign automatically when the engine's own evaluation drops this low
+    # (centipawns, from its own point of view).  0 disables the feature.
+    auto_resign_cp: int = 1500
 
     def resolved_path(self) -> str:
         return self.path or find_stockfish() or ""
@@ -96,6 +99,10 @@ class LLMProfile:
     max_retries: int = 1
     fallback_to_random: bool = True
     max_tokens: int = 512
+    # Reasoning/thinking level: unsupported | off | on | low | high | max
+    reasoning: str = "unsupported"
+    # Let the model resign with a ``RESIGN`` answer.
+    allow_resign: bool = True
 
 
 def default_uci_profiles() -> list[UCIProfile]:
@@ -142,6 +149,23 @@ class AppSettings:
     language: str = "zh"
     show_legal_moves: bool = True
     show_annotations: bool = True
+    # ---------------------------------------------------------- game setup
+    # Time definition: realtime | correspondence (no limit) | custom
+    time_mode: str = "correspondence"
+    clock_minutes: float = 0.0
+    clock_increment: float = 0.0
+    move_reminder: float = 0.0
+    start_fen: str = ""
+    setup_preset: str = "standard"
+    # Deprecated: game setup now always offers editable override fields.
+    use_profile_params: bool = True
+    skill_override: int = 12
+    time_override: float = 0.8
+    # ------------------------------------------------------------- llm/coach
+    stream_coach: bool = False
+    # The startup "no UCI engine" prompt is never shown again once the user
+    # chooses "No, I have my own".
+    engine_prompt_suppressed: bool = False
 
     def __post_init__(self) -> None:
         self.ensure_defaults()
@@ -170,6 +194,18 @@ class AppSettings:
             )
         if self.language not in {"zh", "en"}:
             self.language = "zh"
+        valid_reasoning = {"unsupported", "off", "on", "low", "high", "max"}
+        for profile in self.llm_profiles:
+            if profile.reasoning not in valid_reasoning:
+                profile.reasoning = "unsupported"
+        if self.time_mode not in {"realtime", "correspondence", "custom"}:
+            self.time_mode = "correspondence"
+        self.clock_minutes = max(0.0, float(self.clock_minutes))
+        self.clock_increment = max(0.0, float(self.clock_increment))
+        self.move_reminder = max(0.0, float(self.move_reminder))
+        self.skill_override = max(0, min(20, int(self.skill_override)))
+        self.time_override = max(0.01, float(self.time_override))
+        self.engine_prompt_suppressed = bool(self.engine_prompt_suppressed)
 
     # ------------------------------------------------------------------ I/O
     @classmethod
@@ -184,6 +220,9 @@ class AppSettings:
 
         settings = cls()
         _merge_dataclass(settings, raw)
+        # Old configs only stored clock minutes; infer a timed game from it.
+        if "time_mode" not in raw and settings.clock_minutes > 0:
+            settings.time_mode = "realtime"
 
         raw_uci = raw.get("uci_profiles")
         if isinstance(raw_uci, list):

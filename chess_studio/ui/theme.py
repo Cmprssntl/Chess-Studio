@@ -97,6 +97,11 @@ QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {
 QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QLineEdit:focus {
     border-color: #2f9e7f;
 }
+QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled {
+    color: #5f6674;
+    background-color: #15171c;
+    border-color: #242933;
+}
 QComboBox::drop-down {
     border: none;
     width: 20px;
@@ -205,5 +210,23 @@ QToolTip {
 QSplitter::handle {
     background: #16181d;
     width: 6px;
+}
+QPushButton#PromotionButton {
+    background-color: #232833;
+    border: 1px solid #343b4a;
+    border-radius: 26px;
+    padding: 10px 22px;
+    font-size: 26px;
+    min-height: 52px;
+    text-align: left;
+    color: #e7e9ee;
+}
+QPushButton#PromotionButton:hover {
+    background-color: #2f9e7f;
+    border-color: #2f9e7f;
+    color: #ffffff;
+}
+QPushButton#PromotionButton:pressed {
+    background-color: #267f67;
 }
 """

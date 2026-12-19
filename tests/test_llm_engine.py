@@ -8,8 +8,14 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import chess
 
 from chess_studio.config import LLMProfile
-from chess_studio.engines.base import EngineError
-from chess_studio.engines.llm import LLMClient, LLMCoach, LLMEngine
+from chess_studio.engines.base import EngineError, EngineResigned
+from chess_studio.engines.llm import (
+    LLMClient,
+    LLMCoach,
+    LLMEngine,
+    is_resign_answer,
+    reasoning_params,
+)
 from chess_studio.i18n import set_language
 
 
@@ -21,6 +27,34 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
         type(self).requests.append({"path": self.path, "payload": payload})
+        if payload.get("stream"):
+            if self.path.endswith("/api/chat"):
+                body = (
+                    '{"message":{"content":"MOVE: "},"done":false}\n'
+                    '{"message":{"content":"e2e4"},"done":true}\n'
+                )
+            elif self.path.endswith("/messages"):
+                body = (
+                    "event: content_block_delta\n"
+                    'data: {"type":"content_block_delta","delta":'
+                    '{"type":"text_delta","text":"MOVE: "}}\n\n'
+                    "event: content_block_delta\n"
+                    'data: {"type":"content_block_delta","delta":'
+                    '{"type":"text_delta","text":"g1f3"}}\n\n'
+                )
+            else:
+                body = (
+                    'data: {"choices":[{"delta":{"content":"MOVE: "}}]}\n\n'
+                    'data: {"choices":[{"delta":{"content":"e2e4"}}]}\n\n'
+                    "data: [DONE]\n\n"
+                )
+            data = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path.endswith("/api/chat"):
             body = json.dumps(
                 {"message": {"role": "assistant", "content": "MOVE: d2d4"}}
@@ -134,6 +168,84 @@ class LLMEngineTest(unittest.TestCase):
     def test_client_rejects_non_json(self) -> None:
         client = LLMClient(self.profile())
         self.assertEqual(client.list_models(), ["test-model"])
+
+    def test_reasoning_params(self) -> None:
+        self.assertEqual(reasoning_params("openai", "unsupported"), {})
+        self.assertEqual(reasoning_params("openai", "off"), {})
+        self.assertEqual(
+            reasoning_params("openai", "high"), {"reasoning_effort": "high"}
+        )
+        self.assertEqual(
+            reasoning_params("ollama", "off"), {"think": False}
+        )
+        self.assertEqual(reasoning_params("ollama", "on"), {"think": True})
+        self.assertEqual(
+            reasoning_params("anthropic", "low"),
+            {"thinking": {"type": "enabled", "budget_tokens": 1024}},
+        )
+        self.assertEqual(
+            reasoning_params("anthropic", "max"),
+            {"thinking": {"type": "enabled", "budget_tokens": 8192}},
+        )
+
+    def test_reasoning_sent_in_payload(self) -> None:
+        profile = self.profile(reasoning="high")
+        LLMEngine(profile).best_move(chess.Board(), time_limit=0.1)
+        self.assertEqual(
+            _Handler.requests[0]["payload"].get("reasoning_effort"), "high"
+        )
+
+    def test_resign_detection(self) -> None:
+        self.assertTrue(is_resign_answer("RESIGN"))
+        self.assertTrue(is_resign_answer("I will RESIGN now."))
+        self.assertTrue(is_resign_answer("认输"))
+        self.assertFalse(is_resign_answer("MOVE: e2e4"))
+        self.assertFalse(is_resign_answer("Do not resign; play on."))
+
+    def test_resign_raises_when_allowed(self) -> None:
+        _Handler.replies = ["RESIGN"]
+        engine = LLMEngine(self.profile(allow_resign=True))
+        with self.assertRaises(EngineResigned):
+            engine.best_move(chess.Board(), time_limit=0.1)
+
+    def test_resign_rejected_when_disabled(self) -> None:
+        _Handler.replies = ["RESIGN"]
+        engine = LLMEngine(
+            self.profile(allow_resign=False, max_retries=0, fallback_to_random=False)
+        )
+        with self.assertRaises(EngineError) as ctx:
+            engine.best_move(chess.Board(), time_limit=0.1)
+        self.assertNotIsInstance(ctx.exception, EngineResigned)
+
+    def test_context_reaches_prompts(self) -> None:
+        engine = LLMEngine(
+            self.profile(), context_provider=lambda: "CTX-MARKER"
+        )
+        engine.best_move(chess.Board(), time_limit=0.1)
+        messages = _Handler.requests[0]["payload"]["messages"]
+        self.assertIn("CTX-MARKER", messages[1]["content"])
+        self.assertIn("RESIGN", messages[0]["content"])
+
+    def test_no_resign_instruction_when_disabled(self) -> None:
+        engine = LLMEngine(self.profile(allow_resign=False))
+        engine.best_move(chess.Board(), time_limit=0.1)
+        messages = _Handler.requests[0]["payload"]["messages"]
+        self.assertNotIn("RESIGN", messages[0]["content"])
+
+    def test_stream_providers(self) -> None:
+        for provider, base, expected in (
+            ("openai", f"http://127.0.0.1:{self.port}/v1", "MOVE: e2e4"),
+            ("ollama", f"http://127.0.0.1:{self.port}", "MOVE: e2e4"),
+            ("anthropic", f"http://127.0.0.1:{self.port}/v1", "MOVE: g1f3"),
+        ):
+            profile = self.profile(provider=provider, base_url=base)
+            deltas: list[str] = []
+            answer = LLMClient(profile).chat_stream(
+                [{"role": "user", "content": "hi"}], deltas.append
+            )
+            self.assertEqual(answer, expected)
+            self.assertEqual("".join(deltas), expected)
+            self.assertTrue(_Handler.requests[-1]["payload"]["stream"])
 
     def test_ollama_native_provider(self) -> None:
         profile = self.profile(

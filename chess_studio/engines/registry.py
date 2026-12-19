@@ -122,6 +122,7 @@ def create_engine(
     settings: AppSettings,
     *,
     time_limit: float | None = None,
+    skill_level: int | None = None,
 ) -> ChessEngine | None:
     """Create an engine instance, or ``None`` for a human player."""
     if engine_id == "human":
@@ -131,6 +132,7 @@ def create_engine(
         return UCIEngine(
             profile,
             time_limit=time_limit if time_limit is not None else settings.time_limit,
+            skill_level=skill_level,
         )
     if engine_id.startswith("llm:"):
         profile_id = engine_id.split(":", 1)[1]

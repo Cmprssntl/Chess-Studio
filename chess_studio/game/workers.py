@@ -14,13 +14,14 @@ from typing import Any
 import chess
 from PySide6.QtCore import QThread, Signal
 
-from ..engines.base import ChessEngine, EngineResult
+from ..engines.base import ChessEngine, EngineResigned, EngineResult
 from ..engines.llm import LLMCoach
 
 
 class EngineWorker(QThread):
     result_ready = Signal(object)  # EngineResult
     failed = Signal(str)
+    resigned = Signal(str)  # engine name
 
     def __init__(
         self,
@@ -42,6 +43,9 @@ class EngineWorker(QThread):
             result = self.engine.best_move(
                 self.board, time_limit=self.time_limit, depth=self.depth
             )
+        except EngineResigned:
+            self.resigned.emit(self.engine.name)
+            return
         except Exception as exc:  # noqa: BLE001 - report to the UI
             self.failed.emit(str(exc))
             return
@@ -84,6 +88,7 @@ class AnalysisWorker(QThread):
 
 class CoachWorker(QThread):
     answer_ready = Signal(str)
+    chunk = Signal(str)
     failed = Signal(str)
 
     def __init__(
@@ -94,6 +99,8 @@ class CoachWorker(QThread):
         analysis: EngineResult | None = None,
         question: str = "",
         last_move_san: str = "",
+        context: str = "",
+        stream: bool = False,
         parent: Any = None,
     ) -> None:
         super().__init__(parent)
@@ -102,14 +109,32 @@ class CoachWorker(QThread):
         self.analysis = analysis
         self.question = question
         self.last_move_san = last_move_san
+        self.context = context
+        self.stream = stream
 
     def run(self) -> None:  # noqa: D401 - QThread API
+        if self.stream:
+            try:
+                answer = self.coach.explain_stream(
+                    self.board,
+                    self.chunk.emit,
+                    analysis=self.analysis,
+                    question=self.question,
+                    last_move_san=self.last_move_san,
+                    context=self.context,
+                )
+            except Exception:  # noqa: BLE001 - fall back to a normal request
+                pass
+            else:
+                self.answer_ready.emit(answer)
+                return
         try:
             answer = self.coach.explain(
                 self.board,
                 analysis=self.analysis,
                 question=self.question,
                 last_move_san=self.last_move_san,
+                context=self.context,
             )
         except Exception as exc:  # noqa: BLE001 - report to the UI
             self.failed.emit(str(exc))

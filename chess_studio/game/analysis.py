@@ -131,6 +131,11 @@ class AnalysisService(QObject):
             if token == self._token:
                 self._start(board, token, None, None)
 
+    def reset_engine(self) -> None:
+        """Drop the cached engine so the next request re-reads the profile."""
+        self._retire_engine()
+        self._closed = False
+
     def reconfigure(self, settings: AppSettings) -> None:
         self.settings = settings
         self.profile_id = settings.analysis_profile

@@ -29,6 +29,7 @@ class UCIEngine(ChessEngine):
         display_name: str | None = None,
         time_limit: float | None = None,
         depth: int | None = None,
+        skill_level: int | None = None,
     ) -> None:
         self.profile = profile
         self.id = f"uci:{profile.id}"
@@ -36,6 +37,9 @@ class UCIEngine(ChessEngine):
         self.path = path or profile.resolved_path()
         self.time_limit = profile.time_limit if time_limit is None else time_limit
         self.depth = profile.depth if depth is None else depth
+        self.skill_level = (
+            profile.skill_level if skill_level is None else skill_level
+        )
 
         self._engine: chess.engine.SimpleEngine | None = None
         self._lock = threading.RLock()
@@ -61,7 +65,7 @@ class UCIEngine(ChessEngine):
         if "Hash" in engine.options:
             options["Hash"] = max(16, int(self.profile.hash_mb))
         if "Skill Level" in engine.options:
-            skill = max(0, min(20, int(self.profile.skill_level)))
+            skill = max(0, min(20, int(self.skill_level)))
             options["Skill Level"] = skill
             if "UCI_LimitStrength" in engine.options:
                 options["UCI_LimitStrength"] = skill < 20
