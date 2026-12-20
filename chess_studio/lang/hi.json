@@ -339,5 +339,9 @@
   "setup.white_params": "सफ़ेद के पैरामीटर",
   "setup.black_params": "काले के पैरामीटर",
   "game_info.white_params": "सफ़ेद के पैरामीटर: {params}",
-  "game_info.black_params": "काले के पैरामीटर: {params}"
+  "game_info.black_params": "काले के पैरामीटर: {params}",
+  "status.analysis_engine": "{engine} · {score}",
+  "engine.uci": "UCI",
+  "engine.llm": "LLM",
+  "engine.uci_executable": "UCI निष्पादन योग्य फ़ाइल"
 }

@@ -99,6 +99,11 @@ class ClockFace(QFrame):
         layout.addWidget(self.time_label)
         self.hide()
 
+    def clear_state(self) -> None:
+        self.player_label.setText("—")
+        self.time_label.setText("0:00")
+        self.hide()
+
     def set_state(
         self,
         player_text: str,

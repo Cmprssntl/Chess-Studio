@@ -42,18 +42,24 @@ def engine_options(settings: AppSettings) -> list[EngineOption]:
         options.append(
             EngineOption(
                 f"uci:{profile.id}",
-                profile.name or "UCI",
-                tr("engine.uci_desc", name=profile.name or "UCI"),
+                profile.name or tr("engine.uci"),
+                tr(
+                    "engine.uci_desc",
+                    name=profile.name or tr("engine.uci"),
+                ),
                 "uci",
-                requires=profile.resolved_path() or "UCI binary",
+                requires=profile.resolved_path() or tr("engine.uci_executable"),
             )
         )
     for profile in settings.llm_profiles:
         options.append(
             EngineOption(
                 f"llm:{profile.id}",
-                profile.name or "LLM",
-                tr("engine.llm_desc", name=profile.name or "LLM"),
+                profile.name or tr("engine.llm"),
+                tr(
+                    "engine.llm_desc",
+                    name=profile.name or tr("engine.llm"),
+                ),
                 "llm",
                 requires=profile.model,
             )

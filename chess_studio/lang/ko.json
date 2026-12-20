@@ -339,5 +339,9 @@
   "setup.white_params": "백 매개변수",
   "setup.black_params": "흑 매개변수",
   "game_info.white_params": "백 매개변수: {params}",
-  "game_info.black_params": "흑 매개변수: {params}"
+  "game_info.black_params": "흑 매개변수: {params}",
+  "status.analysis_engine": "{engine} · {score}",
+  "engine.uci": "UCI",
+  "engine.llm": "LLM",
+  "engine.uci_executable": "UCI 실행 파일"
 }

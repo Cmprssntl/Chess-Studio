@@ -21,10 +21,6 @@ from .i18n import DEFAULT_LANGUAGE, resolve_language
 
 APP_NAME = "Chess Studio"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-CONFIG_DIR = Path(
-    os.environ.get("CHESS_STUDIO_CONFIG_DIR", Path.home() / ".config" / "chess-studio")
-)
-SETTINGS_PATH = CONFIG_DIR / "settings.json"
 
 
 def user_data_dir() -> Path:
@@ -43,18 +39,79 @@ def user_data_dir() -> Path:
     return root / "chess-studio"
 
 
+def _install_dir() -> Path | None:
+    """Directory that contains a frozen application, if any."""
+    if not getattr(sys, "frozen", False):
+        return None
+    exe = Path(sys.executable).resolve()
+    base = exe.parent
+    # macOS app bundles keep the executable in Contents/MacOS and resources
+    # in Contents/Resources.  Walk up to the .app via the parent chain so the
+    # marker is found in the folder containing the bundle, where the portable
+    # archive places it.  The portable root is then Contents/Resources
+    # (whose parent is the bundle), but settings are placed in Contents.
+    if sys.platform == "darwin" and base.name == "MacOS":
+        return base.parent
+    return base
+
+
+def _portable_base() -> Path | None:
+    """Portable marker directory or parent of an ``app/`` bundle.
+
+    Only applies to frozen builds: a source checkout must never accidentally
+    switch into portable mode just because a marker file exists in the repo.
+    """
+    install = _install_dir()
+    if install is None:
+        return None
+    candidates = [install, install.parent]
+    if sys.platform == "darwin" and install.name == "Contents":
+        candidates.append(install.parent.parent)
+    for directory in candidates:
+        for marker in (".portable", "portable.flag"):
+            if (directory / marker).is_file():
+                return directory
+    return None
+
+
+def config_dir() -> Path:
+    """Directory holding ``settings.json`` and ``autosave.json``.
+
+    Priority: explicit ``CHESS_STUDIO_CONFIG_DIR`` override, portable mode,
+    then the per-user configuration directory.  Portable mode stores data
+    next to the executable (or in the bundle root for macOS apps) and can be
+    detected from the ``portable.flag`` file shipped in portable archives or
+    from the ``.portable`` marker.
+    """
+    override = os.environ.get("CHESS_STUDIO_CONFIG_DIR")
+    if override:
+        return Path(override).expanduser()
+    portable = _portable_base()
+    if portable is not None:
+        return portable
+    return Path.home() / ".config" / "chess-studio"
+
+
+def is_portable() -> bool:
+    return _portable_base() is not None and not os.environ.get(
+        "CHESS_STUDIO_CONFIG_DIR"
+    )
+
+
 def engines_dir() -> Path:
     """Directory used for downloaded engines.
 
-    Frozen builds are installed under system directories (``/opt`` on Linux,
-    an ``.app`` bundle on macOS, a temporary PyInstaller directory for
-    one-file Windows executables), so they store downloaded engines in the
-    per-user data directory instead.  Running from a source checkout keeps
-    using ``engines/`` in the repository.
+    Priority: explicit ``CHESS_STUDIO_DATA_DIR`` override, portable mode
+    (``<portable root>/engines``), frozen installs (per-user data directory,
+    since system install paths may be read-only), and finally the repository's
+    ``engines/`` folder for source checkouts.
     """
     override = os.environ.get("CHESS_STUDIO_DATA_DIR")
     if override:
         return Path(override).expanduser() / "engines"
+    portable = _portable_base()
+    if portable is not None:
+        return portable / "engines"
     if getattr(sys, "frozen", False):
         return user_data_dir() / "engines"
     return PROJECT_ROOT / "engines"
@@ -270,7 +327,7 @@ class AppSettings:
     # ------------------------------------------------------------------ I/O
     @classmethod
     def load(cls, path: Path | None = None) -> AppSettings:
-        path = path or SETTINGS_PATH
+        path = path or settings_path()
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -335,7 +392,7 @@ class AppSettings:
         return settings
 
     def save(self, path: Path | None = None) -> None:
-        path = path or SETTINGS_PATH
+        path = path or settings_path()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             self.ensure_defaults()
@@ -409,5 +466,9 @@ def _coerce(value: Any, target: type) -> Any:
     return value
 
 
+def settings_path() -> Path:
+    return config_dir() / "settings.json"
+
+
 def settings_path_for_display() -> str:
-    return str(SETTINGS_PATH)
+    return str(settings_path())

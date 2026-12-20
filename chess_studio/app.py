@@ -19,7 +19,9 @@ def _install_excepthook() -> None:
     def hook(exc_type, exc_value, exc_tb):
         traceback.print_exception(exc_type, exc_value, exc_tb)
         try:
-            log_dir = Path.home() / ".local" / "state" / "chess-studio"
+            from .config import config_dir
+
+            log_dir = config_dir()
             log_dir.mkdir(parents=True, exist_ok=True)
             with (log_dir / "error.log").open("a", encoding="utf-8") as handle:
                 traceback.print_exception(exc_type, exc_value, exc_tb, file=handle)

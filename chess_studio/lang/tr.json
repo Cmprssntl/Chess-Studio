@@ -339,5 +339,9 @@
   "setup.white_params": "Beyaz parametreleri",
   "setup.black_params": "Siyah parametreleri",
   "game_info.white_params": "Beyaz parametreleri: {params}",
-  "game_info.black_params": "Siyah parametreleri: {params}"
+  "game_info.black_params": "Siyah parametreleri: {params}",
+  "status.analysis_engine": "{engine} · {score}",
+  "engine.uci": "UCI",
+  "engine.llm": "LLM",
+  "engine.uci_executable": "UCI çalıştırılabilir dosyası"
 }

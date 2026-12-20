@@ -339,5 +339,9 @@
   "setup.white_params": "Parâmetros das brancas",
   "setup.black_params": "Parâmetros das pretas",
   "game_info.white_params": "Parâmetros das brancas: {params}",
-  "game_info.black_params": "Parâmetros das pretas: {params}"
+  "game_info.black_params": "Parâmetros das pretas: {params}",
+  "status.analysis_engine": "{engine} · {score}",
+  "engine.uci": "UCI",
+  "engine.llm": "LLM",
+  "engine.uci_executable": "executável UCI"
 }

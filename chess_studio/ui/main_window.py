@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __app_name__
 from ..config import AppSettings
 from ..engines.base import EngineResult
 from ..engines.download import download_stockfish
@@ -900,8 +901,10 @@ class MainWindow(QMainWindow):
         self.coach_view.clear()
         self.coach_status.setText("")
         self.analysis_status.setText(tr("status.waiting_analysis"))
+        self.error_label.clear()
         self.error_label.hide()
         self.toast.hide()
+        self._reset_hint_state()
 
         start_fen = setup.fen() if setup.start_fen.strip() else None
         self.controller.new_game(
@@ -961,8 +964,9 @@ class MainWindow(QMainWindow):
     def _update_clock_display(self) -> None:
         clock = self.controller.clock
         if not clock.enabled:
-            self.top_clock_face.hide()
-            self.bottom_clock_face.hide()
+            if hasattr(self, "top_clock_face"):
+                self.top_clock_face.clear_state()
+                self.bottom_clock_face.clear_state()
             return
         # Top/bottom follow the board orientation (as in Lichess).
         top_color = chess.WHITE if self.board_view.flipped else chess.BLACK
@@ -1052,6 +1056,7 @@ class MainWindow(QMainWindow):
             self.controller.stop_engines()
             self._replay_active = True
             self.board_view.clear_hint()
+            self._reset_hint_state()
             self._set_game_controls_enabled(False)
         self._show_replay_ply(target)
 
@@ -1240,6 +1245,7 @@ class MainWindow(QMainWindow):
             self._on_position_changed(preserve_finished=True)
             self.statusBar().showMessage(tr("status.replay_exit"), 4000)
         self._replay_was_paused = False
+        self._reset_hint_state()
 
     def _on_paused_changed(self, paused: bool) -> None:
         self.pause_button.setText(
@@ -1286,6 +1292,15 @@ class MainWindow(QMainWindow):
 
         QTimer.singleShot(delay, fire)
 
+    def _reset_hint_state(self) -> None:
+        self._hint_fen = None
+        if not hasattr(self, "hint_button"):
+            return
+        self.hint_button.setText(tr("button.hint"))
+        self.hint_button.setEnabled(
+            not self._replay_active and not self.board.is_game_over()
+        )
+
     def request_hint(self) -> None:
         if self._replay_active or self.board.is_game_over():
             return
@@ -1304,8 +1319,10 @@ class MainWindow(QMainWindow):
         self.hint_button.setEnabled(True)
         self.hint_button.setText(tr("button.hint"))
         if not isinstance(result, EngineResult) or result.move is None:
+            self._reset_hint_state()
             return
         if self._hint_fen != self.board.fen():
+            self._reset_hint_state()
             return
         self.board_view.set_hint(result.move)
         try:
@@ -1317,6 +1334,10 @@ class MainWindow(QMainWindow):
         )
 
     def _on_hint_failed(self, message: str) -> None:
+        if self._replay_active or self._hint_fen is None:
+            return
+        if self._hint_fen != self.board.fen():
+            return
         self.hint_button.setEnabled(True)
         self.hint_button.setText(tr("button.hint"))
         self._on_error(message)
@@ -1328,7 +1349,7 @@ class MainWindow(QMainWindow):
     def _pgn_text(self) -> str:
         self._sync_move_tracking()
         game = chess.pgn.Game.from_board(self.board)
-        game.headers["Event"] = "Chess Studio"
+        game.headers["Event"] = __app_name__
         game.headers["Date"] = dt.date.today().strftime("%Y.%m.%d")
         game.headers["White"] = self._player_label(chess.WHITE)
         game.headers["Black"] = self._player_label(chess.BLACK)
@@ -1352,7 +1373,8 @@ class MainWindow(QMainWindow):
 
     def save_pgn(self) -> None:
         default = str(
-            Path.home() / f"chess-studio-{dt.datetime.now():%Y%m%d-%H%M}.pgn"
+            self._documents_dir()
+            / f"chess-studio-{dt.datetime.now():%Y%m%d-%H%M}.pgn"
         )
         filename, _ = QFileDialog.getSaveFileName(
             self, tr("button.save_pgn"), default, "PGN (*.pgn)"
@@ -1365,6 +1387,11 @@ class MainWindow(QMainWindow):
             self._on_error(f"{tr('error.save_failed')}: {exc}")
             return
         self.statusBar().showMessage(f"{tr('common.saved')}: {filename}", 5000)
+
+    @staticmethod
+    def _documents_dir() -> Path:
+        documents = Path.home() / "Documents"
+        return documents if documents.is_dir() else Path.home()
 
     def _update_resign_button(self) -> None:
         if not hasattr(self, "resign_button"):
@@ -1401,6 +1428,7 @@ class MainWindow(QMainWindow):
     def _on_position_changed(self, preserve_finished: bool = False) -> None:
         if self._replay_active:
             return
+        self._reset_hint_state()
         self._move_started_at = time.monotonic()
         self._reminder_warned = False
         board = self.board
@@ -1698,7 +1726,11 @@ class MainWindow(QMainWindow):
         pv = result.pv_san(self.board)
         self.pv_view.setPlainText(" ".join(pv) if pv else "—")
         self.analysis_status.setText(
-            f"{result.engine_name or 'Stockfish'} · {result.score_text()}"
+            tr(
+                "status.analysis_engine",
+                engine=result.engine_name or tr("engine.uci"),
+                score=result.score_text(),
+            )
         )
         self.analysis_status.setStyleSheet("color:#8b93a5;")
         self.controller.maybe_auto_resign(result)

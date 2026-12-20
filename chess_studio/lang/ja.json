@@ -339,5 +339,9 @@
   "setup.white_params": "白のパラメーター",
   "setup.black_params": "黒のパラメーター",
   "game_info.white_params": "白のパラメーター：{params}",
-  "game_info.black_params": "黒のパラメーター：{params}"
+  "game_info.black_params": "黒のパラメーター：{params}",
+  "status.analysis_engine": "{engine} · {score}",
+  "engine.uci": "UCI",
+  "engine.llm": "LLM",
+  "engine.uci_executable": "UCI 実行ファイル"
 }

@@ -339,5 +339,9 @@
   "setup.white_params": "معلمات الأبيض",
   "setup.black_params": "معلمات الأسود",
   "game_info.white_params": "معلمات الأبيض: {params}",
-  "game_info.black_params": "معلمات الأسود: {params}"
+  "game_info.black_params": "معلمات الأسود: {params}",
+  "status.analysis_engine": "{engine} · {score}",
+  "engine.uci": "UCI",
+  "engine.llm": "LLM",
+  "engine.uci_executable": "ملف UCI التنفيذي"
 }

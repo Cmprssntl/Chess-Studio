@@ -339,5 +339,9 @@
   "setup.white_params": "白方参数",
   "setup.black_params": "黑方参数",
   "game_info.white_params": "白方参数：{params}",
-  "game_info.black_params": "黑方参数：{params}"
+  "game_info.black_params": "黑方参数：{params}",
+  "status.analysis_engine": "{engine} · {score}",
+  "engine.uci": "UCI",
+  "engine.llm": "LLM",
+  "engine.uci_executable": "UCI 可执行文件"
 }

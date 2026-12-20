@@ -539,7 +539,7 @@ class LLMEngine(ChessEngine):
     ) -> None:
         self.profile = profile
         self.id = f"llm:{profile.id}"
-        self.name = profile.name or "LLM"
+        self.name = profile.name or tr("engine.llm")
         self.client = LLMClient(profile)
         self._rng = random.Random(seed)
         self.context_provider = context_provider

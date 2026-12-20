@@ -339,5 +339,9 @@
   "setup.white_params": "Tham số Trắng",
   "setup.black_params": "Tham số Đen",
   "game_info.white_params": "Tham số Trắng: {params}",
-  "game_info.black_params": "Tham số Đen: {params}"
+  "game_info.black_params": "Tham số Đen: {params}",
+  "status.analysis_engine": "{engine} · {score}",
+  "engine.uci": "UCI",
+  "engine.llm": "LLM",
+  "engine.uci_executable": "tệp thực thi UCI"
 }

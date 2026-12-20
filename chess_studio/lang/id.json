@@ -339,5 +339,9 @@
   "setup.white_params": "Parameter Putih",
   "setup.black_params": "Parameter Hitam",
   "game_info.white_params": "Parameter Putih: {params}",
-  "game_info.black_params": "Parameter Hitam: {params}"
+  "game_info.black_params": "Parameter Hitam: {params}",
+  "status.analysis_engine": "{engine} · {score}",
+  "engine.uci": "UCI",
+  "engine.llm": "LLM",
+  "engine.uci_executable": "berkas UCI yang dapat dieksekusi"
 }

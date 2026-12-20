@@ -47,6 +47,11 @@
 
 下载对于系统的安装包并完成安装
 
+- **Windows x64 安装包**：`Chess-Studio-<版本>-windows-x64-setup.exe`（Inno Setup 安装程序，可选安装目录，内置 Python 运行时）
+- **Windows 便携版**：`Chess-Studio-<版本>-windows-x64-portable.zip`（解压即用，数据保存在解压目录）
+- **macOS**：`Chess-Studio-<版本>-macos.dmg`（内含应用与 Applications 快捷方式）与 `Chess-Studio-<版本>-macos-portable.zip`
+- **Linux**：`Chess-Studio-<版本>-linux-amd64.deb`（自带 Python 运行时、PySide6 与所需库，`sudo apt install ./Chess-Studio-<版本>-linux-amd64.deb`）与 `Chess-Studio-<版本>-linux-x86_64-portable.tar.gz`（解压即用，数据保存在解压目录）
+
 ### 配置UCI
 
 软件按以下顺序自动发现 UCI 引擎：

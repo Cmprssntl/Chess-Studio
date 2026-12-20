@@ -21,9 +21,9 @@ from .setup import EngineParams
 
 
 def autosave_path() -> Path:
-    from ..config import CONFIG_DIR
+    from ..config import config_dir
 
-    return CONFIG_DIR / "autosave.json"
+    return config_dir() / "autosave.json"
 
 
 def annotation_to_dict(annotation: MoveAnnotation | None) -> dict[str, Any] | None:

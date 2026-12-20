@@ -485,7 +485,7 @@ class GameController(QObject):
         if not isinstance(result, EngineResult):
             return
         if self._should_engine_resign(result):
-            self._on_engine_resigned(token, result.engine_name or "UCI")
+            self._on_engine_resigned(token, result.engine_name or tr("engine.uci"))
             return
         move = result.move
         if move is None or move not in self.board.legal_moves:
@@ -517,7 +517,7 @@ class GameController(QObject):
         pov = score if self.board.turn == chess.WHITE else -score
         if pov > -profile.auto_resign_cp:
             return False
-        self._resign_by_engine(self.board.turn, profile.name or "UCI")
+        self._resign_by_engine(self.board.turn, profile.name or tr("engine.uci"))
         return True
 
     def _should_engine_resign(self, result: EngineResult) -> bool:

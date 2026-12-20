@@ -33,7 +33,7 @@ class UCIEngine(ChessEngine):
     ) -> None:
         self.profile = profile
         self.id = f"uci:{profile.id}"
-        self.name = display_name or profile.name or "UCI"
+        self.name = display_name or profile.name or tr("engine.uci")
         self.path = path or profile.resolved_path()
         self.time_limit = profile.time_limit if time_limit is None else time_limit
         self.depth = profile.depth if depth is None else depth

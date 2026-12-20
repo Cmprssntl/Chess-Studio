@@ -58,6 +58,17 @@ jobs:
         shell: bash
         run: python scripts/build_app.py
 
+      - name: Build Windows portable archive
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          python scripts/package_portable.py \
+            --version "$VERSION" \
+            --platform windows-x64 \
+            --format zip \
+            --output release
+
       - name: Build Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -92,6 +103,17 @@ jobs:
             -srcfolder dmg-root \
             -ov -format UDZO \
             "release/Chess-Studio-${VERSION}-macos.dmg"
+
+      - name: Package macOS portable archive
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          python scripts/package_portable.py \
+            --version "$VERSION" \
+            --platform macos \
+            --app-path "dist/Chess Studio.app" \
+            --output release
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

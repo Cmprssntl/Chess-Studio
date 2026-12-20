@@ -339,5 +339,9 @@
   "setup.white_params": "White parameters",
   "setup.black_params": "Black parameters",
   "game_info.white_params": "White params: {params}",
-  "game_info.black_params": "Black params: {params}"
+  "game_info.black_params": "Black params: {params}",
+  "status.analysis_engine": "{engine} · {score}",
+  "engine.uci": "UCI",
+  "engine.llm": "LLM",
+  "engine.uci_executable": "UCI executable"
 }
