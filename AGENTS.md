@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository.
 
 ## Project
 
-**Chess Studio** — a PySide6 desktop chess GUI that plays against and analyses
+**ChessDual** — a PySide6 desktop chess GUI that plays against and analyses
 with multiple UCI engines (Stockfish, lc0, …), multiple LLM providers
 (OpenAI-compatible, Ollama native, Anthropic), and built-in engines.
 
@@ -20,16 +20,16 @@ with multiple UCI engines (Stockfish, lc0, …), multiple LLM providers
 ./run.sh
 
 # Run without the wrapper
-.venv/bin/python -m chess_studio
+.venv/bin/python -m chessdual
 
 # Tests (pure Python, no display needed)
 .venv/bin/python -m unittest discover -s tests -v
 
 # Headless smoke test
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m chess_studio
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m chessdual
 
 # Lint (optional; install with: .venv/bin/pip install ruff)
-.venv/bin/ruff check chess_studio tests
+.venv/bin/ruff check chessdual tests
 ```
 
 Install runtime deps if needed:
@@ -75,7 +75,7 @@ the heavyweight Addons/WebEngine packages unless a feature truly requires them.
    `SimpleEngine` and is closed via `stop()` + background `close()` when a game
    is replaced or the app exits. Analysis uses a separate Stockfish process.
 9. **All UI strings go through `i18n.tr()`.** Add keys to every
-   `chess_studio/lang/<BCP 47 tag>.json` (`zh-Hans.json` is the source/default,
+   `chessdual/lang/<BCP 47 tag>.json` (`zh-Hans.json` is the source/default,
    `en.json`, `ja.json`, ...). Files are discovered automatically; keep key sets
    identical across all languages. Do not hard-code user-facing text in widgets.
 10. **No chat spam.** The AI coach is on-demand: one concise answer is written
@@ -85,7 +85,7 @@ the heavyweight Addons/WebEngine packages unless a feature truly requires them.
 ## Layout
 
 ```text
-chess_studio/
+chessdual/
   app.py                 QApplication entry, icon, excepthook
   config.py              UCIProfile, LLMProfile, AppSettings, GameSetup defaults, find_stockfish()
   i18n.py                BCP 47 tag parser/resolver, JSON loader, tr()
@@ -224,7 +224,7 @@ The FEN strip is always visible above the scroll area and has a copy button.
   JSON keys are ignored on load. Migrate old single-profile configs in
   `AppSettings.load()`.
 - Do not store secrets in the repo. API keys live in
-  `~/.config/chess-studio/settings.json` (plain text, documented in README).
+  `~/.config/chessdual/settings.json` (plain text, documented in README).
 - UI text is localized; keep new user-visible errors actionable (say what is
   missing and how to fix it).
 
@@ -254,11 +254,11 @@ Ad-hoc engine-vs-engine smoke test:
 ```bash
 QT_QPA_PLATFORM=offscreen .venv/bin/python - <<'PY'
 from PySide6.QtWidgets import QApplication
-from chess_studio.config import AppSettings
-from chess_studio.ui.main_window import MainWindow
+from chessdual.config import AppSettings
+from chessdual.ui.main_window import MainWindow
 app = QApplication([])
 w = MainWindow(AppSettings.load())
-from chess_studio.game.setup import GameSetup
+from chessdual.game.setup import GameSetup
 from PySide6.QtCore import QTimer
 w.start_new_game(GameSetup(
     white_engine="minimax", black_engine="random",

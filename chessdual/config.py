@@ -2,7 +2,7 @@
 
 Engines and LLMs are configured as *profiles*, so the user can keep several
 UCI binaries and several LLM providers side by side and pick one per game.
-The file lives outside the repository (``~/.config/chess-studio``) and can be
+The file lives outside the repository (``~/.config/chessdual``) and can be
 redirected with ``CHESS_STUDIO_CONFIG_DIR``.
 """
 
@@ -19,7 +19,7 @@ from typing import Any
 
 from .i18n import DEFAULT_LANGUAGE, resolve_language
 
-APP_NAME = "Chess Studio"
+APP_NAME = "ChessDual"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -36,7 +36,7 @@ def user_data_dir() -> Path:
     else:
         base = os.environ.get("XDG_DATA_HOME")
         root = Path(base) if base else Path.home() / ".local" / "share"
-    return root / "chess-studio"
+    return root / "chessdual"
 
 
 def _install_dir() -> Path | None:
@@ -89,7 +89,7 @@ def config_dir() -> Path:
     portable = _portable_base()
     if portable is not None:
         return portable
-    return Path.home() / ".config" / "chess-studio"
+    return Path.home() / ".config" / "chessdual"
 
 
 def is_portable() -> bool:

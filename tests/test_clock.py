@@ -4,7 +4,7 @@ import unittest
 
 import chess
 
-from chess_studio.game.clock import GameClock, format_clock
+from chessdual.game.clock import GameClock, format_clock
 
 
 class GameClockTest(unittest.TestCase):

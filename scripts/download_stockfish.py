@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from chess_studio.engines.download import default_asset, download_stockfish  # noqa: E402
+from chessdual.engines.download import default_asset, download_stockfish  # noqa: E402
 
 
 def main() -> int:

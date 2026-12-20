@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from chess_studio import config
-from chess_studio.config import AppSettings, LLMProfile, UCIProfile, engines_dir
+from chessdual import config
+from chessdual.config import AppSettings, LLMProfile, UCIProfile, engines_dir
 
 
 class SettingsTest(unittest.TestCase):

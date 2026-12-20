@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from chess_studio import config
-from chess_studio.game import autosave
+from chessdual import config
+from chessdual.game import autosave
 
 
 class _FrozenPatch:
@@ -29,14 +29,14 @@ class PortableModeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".portable").write_text("", encoding="utf-8")
-            (root / "Chess Studio").write_text("", encoding="utf-8")
+            (root / "ChessDual").write_text("", encoding="utf-8")
             with (
                 patch.dict(
                     "os.environ",
                     {"CHESS_STUDIO_CONFIG_DIR": "", "CHESS_STUDIO_DATA_DIR": ""},
                     clear=False,
                 ),
-                _FrozenPatch(root / "Chess Studio"),
+                _FrozenPatch(root / "ChessDual"),
             ):
                 self.assertTrue(config.is_portable())
                 self.assertEqual(config.config_dir(), root)
@@ -48,14 +48,14 @@ class PortableModeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "portable.flag").write_text("", encoding="utf-8")
-            (root / "Chess Studio").write_text("", encoding="utf-8")
+            (root / "ChessDual").write_text("", encoding="utf-8")
             with (
                 patch.dict(
                     "os.environ",
                     {"CHESS_STUDIO_CONFIG_DIR": "", "CHESS_STUDIO_DATA_DIR": ""},
                     clear=False,
                 ),
-                _FrozenPatch(root / "Chess Studio"),
+                _FrozenPatch(root / "ChessDual"),
             ):
                 self.assertEqual(config.config_dir(), root)
                 stockfish = root / "engines" / "stockfish"
@@ -68,10 +68,10 @@ class PortableModeTest(unittest.TestCase):
     def test_macos_bundle_portable_marker_uses_parent_folder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            app = root / "Chess Studio.app"
+            app = root / "ChessDual.app"
             macos = app / "Contents" / "MacOS"
             macos.mkdir(parents=True)
-            exe = macos / "Chess Studio"
+            exe = macos / "ChessDual"
             exe.write_text("", encoding="utf-8")
             (root / ".portable").write_text("", encoding="utf-8")
             with (
@@ -93,7 +93,7 @@ class PortableModeTest(unittest.TestCase):
             data = root / "data"
             home = root / "home"
             home.mkdir()
-            (root / "Chess Studio").write_text("", encoding="utf-8")
+            (root / "ChessDual").write_text("", encoding="utf-8")
             with (
                 patch.dict(
                     "os.environ",
@@ -103,11 +103,11 @@ class PortableModeTest(unittest.TestCase):
                     },
                     clear=False,
                 ),
-                _FrozenPatch(root / "Chess Studio"),
+                _FrozenPatch(root / "ChessDual"),
                 patch.object(config.Path, "home", return_value=home),
             ):
                 self.assertFalse(config.is_portable())
-                self.assertEqual(config.config_dir(), home / ".config" / "chess-studio")
+                self.assertEqual(config.config_dir(), home / ".config" / "chessdual")
                 self.assertEqual(config.engines_dir(), data / "engines")
 
 

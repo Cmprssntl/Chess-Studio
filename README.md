@@ -1,4 +1,4 @@
-# Chess Studio
+# ChessDual
 
 [![](data:image/png;base64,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)](LICENSE "LICENSE")
 [![](data:image/png;base64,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)](https://www.python.org/ "https://www.python.org/")
@@ -39,7 +39,7 @@
 - **启动检测 UCI**：启动时若找不到任何可用 UCI 引擎，弹窗询问“是，自动下载 / 不，我有自己的方案 / 下次再说”；选择下载会后台安装 Stockfish 到 `engines/` 并在下载完成后提示；选择“不，我有自己的方案”后不再显示该检测框。
 - **引擎自动认输**：UCI 方案可设置认输阈值（单位：兵，默认 15，0 禁用），引擎自身评估或实时分析认定劣势达到阈值时自动认输；对于LLM，允许时模型可回复 `RESIGN` 认输。
 - **LLM 推理等级**：每个 LLM 方案可配置“不支持 / 禁用 / 启用 / Low / High / Max”，按 provider 映射到 OpenAI `reasoning_effort`、Ollama `think`、Anthropic `thinking` 预算。
-- **i18n**：文案存放在 `chess_studio/lang/*.json`，切换语言后自动重建窗口。
+- **i18n**：文案存放在 `chessdual/lang/*.json`，切换语言后自动重建窗口。
 
 ## 快速开始
 
@@ -47,10 +47,10 @@
 
 下载对于系统的安装包并完成安装
 
-- **Windows x64 安装包**：`Chess-Studio-<版本>-windows-x64-setup.exe`（Inno Setup 安装程序，可选安装目录，内置 Python 运行时）
-- **Windows 便携版**：`Chess-Studio-<版本>-windows-x64-portable.zip`（解压即用，数据保存在解压目录）
-- **macOS**：`Chess-Studio-<版本>-macos.dmg`（内含应用与 Applications 快捷方式）与 `Chess-Studio-<版本>-macos-portable.zip`
-- **Linux**：`Chess-Studio-<版本>-linux-amd64.deb`（自带 Python 运行时、PySide6 与所需库，`sudo apt install ./Chess-Studio-<版本>-linux-amd64.deb`）与 `Chess-Studio-<版本>-linux-x86_64-portable.tar.gz`（解压即用，数据保存在解压目录）
+- **Windows x64 安装包**：`ChessDual-<版本>-windows-x64-setup.exe`（Inno Setup 安装程序，可选安装目录，内置 Python 运行时）
+- **Windows 便携版**：`ChessDual-<版本>-windows-x64-portable.zip`（解压即用，数据保存在解压目录）
+- **macOS**：`ChessDual-<版本>-macos.dmg`（内含应用与 Applications 快捷方式）与 `ChessDual-<版本>-macos-portable.zip`
+- **Linux**：`ChessDual-<版本>-linux-amd64.deb`（自带 Python 运行时、PySide6 与所需库，`sudo apt install ./ChessDual-<版本>-linux-amd64.deb`）与 `ChessDual-<版本>-linux-x86_64-portable.tar.gz`（解压即用，数据保存在解压目录）
 
 ### 配置UCI
 
@@ -84,7 +84,7 @@ ollama serve
 ollama pull qwen2.5:7b
 ```
 
-配置保存在 `~/.config/chess-studio/settings.json`（Linux，遵循 XDG；Windows 为 `%APPDATA%\chess-studio\settings.json`）。
+配置保存在 `~/.config/chessdual/settings.json`（Linux，遵循 XDG；Windows 为 `%APPDATA%\chessdual\settings.json`）。
 
 旧版单 UCI / 单 LLM 配置会在加载时自动迁移为方案列表。
 
@@ -172,7 +172,7 @@ ollama pull qwen2.5:7b
 
 ```text
 chess/
-├── chess_studio/
+├── chessdual/
 │   ├── app.py                 # QApplication 入口
 │   ├── config.py              # UCI/LLM 方案、JSON 设置、自动发现
 │   ├── i18n.py                # JSON 文案加载器
@@ -215,11 +215,11 @@ chess/
 
 ## 国际化（i18n）
 
-所有界面文案都在 `chess_studio/lang/` 下，一种语言一个 JSON 文件：
+所有界面文案都在 `chessdual/lang/` 下，一种语言一个 JSON 文件：
 
 ```json
 {
-  "app.name": "Chess Studio",
+  "app.name": "ChessDual",
   "button.start_game": "开始新对局",
   "status.your_turn": "轮到你"
 }
@@ -228,14 +228,14 @@ chess/
 - 文件名为标准 **BCP 47 语言标签**（如 `zh-Hans`、`zh-Hant`、`en`、`ja`、`pt`），语言选择器与设置中保存的也是该标签。
 - 键名用于 `tr("key")` 查找；缺失的键会回退到默认语言（简体中文 `zh-Hans`），再回退到键名。
 - 所有语言必须保持相同的键集合，`tests/test_i18n.py` 会校验，并检查代码里所有 `tr("...")` 字面量键都有翻译。
-- 新增语言：复制 `zh-Hans.json` 为 `<BCP 47 标签>.json` 并翻译即可，`chess_studio/i18n.py` 会自动发现并按需加载；显示名在 `LANGUAGE_NAMES` 中登记（未登记的标签直接显示标签本身）。
+- 新增语言：复制 `zh-Hans.json` 为 `<BCP 47 标签>.json` 并翻译即可，`chessdual/i18n.py` 会自动发现并按需加载；显示名在 `LANGUAGE_NAMES` 中登记（未登记的标签直接显示标签本身）。
 - 语言标签解析支持大小写、`-`/`_` 分隔与 BCP 47 前缀回退（例如 `en-US` → `en`、`zh-CN` → `zh-Hans`、`zh-Hant-TW` → `zh-Hant`）：只要解析后能找到对应翻译文件，即可在设置中选择。
 
 ## 测试
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
-.venv/bin/ruff check chess_studio tests scripts
+.venv/bin/ruff check chessdual tests scripts
 ```
 
 覆盖：
@@ -257,7 +257,7 @@ chess/
 无显示器冒烟测试：
 
 ```bash
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m chess_studio
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m chessdual
 ```
 
 ## 常见问题

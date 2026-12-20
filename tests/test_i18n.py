@@ -5,8 +5,8 @@ import json
 import unittest
 from pathlib import Path
 
-from chess_studio import config
-from chess_studio.i18n import (
+from chessdual import config
+from chessdual.i18n import (
     DEFAULT_LANGUAGE,
     LANG_DIR,
     LANGUAGES,
@@ -87,7 +87,7 @@ class I18nTest(unittest.TestCase):
     def test_every_literal_key_is_translated(self) -> None:
         root = Path(config.PROJECT_ROOT)
         used: set[str] = set()
-        for path in (root / "chess_studio").rglob("*.py"):
+        for path in (root / "chessdual").rglob("*.py"):
             if path.name == "i18n.py":
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"))

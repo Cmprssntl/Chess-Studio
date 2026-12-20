@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import unittest
 
-from chess_studio.game.controller import GameController
-from chess_studio.i18n import set_language
+from chessdual.game.controller import GameController
+from chessdual.i18n import set_language
 
 
 class SavedResultTranslationTest(unittest.TestCase):

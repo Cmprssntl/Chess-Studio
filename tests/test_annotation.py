@@ -5,8 +5,8 @@ import unittest
 import chess
 import chess.pgn
 
-from chess_studio.engines.base import EngineResult
-from chess_studio.game.annotate import (
+from chessdual.engines.base import EngineResult
+from chessdual.game.annotate import (
     apply_pgn_annotations,
     blunder,
     brilliant,

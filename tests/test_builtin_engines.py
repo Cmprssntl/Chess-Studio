@@ -4,10 +4,10 @@ import unittest
 
 import chess
 
-from chess_studio.config import AppSettings
-from chess_studio.engines.base import EngineUnavailable
-from chess_studio.engines.builtin import GreedyEngine, MinimaxEngine, RandomEngine, evaluate
-from chess_studio.engines.registry import create_engine, engine_name, engine_options
+from chessdual.config import AppSettings
+from chessdual.engines.base import EngineUnavailable
+from chessdual.engines.builtin import GreedyEngine, MinimaxEngine, RandomEngine, evaluate
+from chessdual.engines.registry import create_engine, engine_name, engine_options
 
 
 class BuiltinEngineTest(unittest.TestCase):

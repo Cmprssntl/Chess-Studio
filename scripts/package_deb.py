@@ -2,7 +2,7 @@
 
 The resulting package bundles the Python runtime, PySide6, python-chess and
 chess-widgets through the PyInstaller onedir output.  It installs to
-``/opt/chess-studio`` with a ``/usr/bin/chess-studio`` launcher, a desktop
+``/opt/chessdual`` with a ``/usr/bin/chessdual`` launcher, a desktop
 entry and an application icon.
 """
 
@@ -49,7 +49,7 @@ def main() -> int:
     parser.add_argument("--version", required=True, help="Application version, e.g. 0.2.0")
     parser.add_argument(
         "--dist-dir",
-        default=str(ROOT / "dist" / "Chess Studio"),
+        default=str(ROOT / "dist" / "ChessDual"),
         help="PyInstaller onedir output folder",
     )
     parser.add_argument("--output", default=str(ROOT / "dist" / "release"))
@@ -61,28 +61,28 @@ def main() -> int:
         parser.error("dpkg-deb is required to build the Debian package")
 
     dist_dir = Path(args.dist_dir).resolve()
-    executable = dist_dir / "Chess Studio"
+    executable = dist_dir / "ChessDual"
     if not executable.is_file():
         parser.error(f"missing PyInstaller output executable: {executable}")
 
     arch = args.architecture or deb_architecture()
     output_dir = Path(args.output).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    package_path = output_dir / f"Chess-Studio-{args.version}-linux-{arch}.deb"
+    package_path = output_dir / f"ChessDual-{args.version}-linux-{arch}.deb"
 
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp) / "pkg"
-        opt_dir = root / "opt" / "chess-studio"
+        opt_dir = root / "opt" / "chessdual"
         shutil.copytree(dist_dir, opt_dir, symlinks=True)
-        installed_exe = opt_dir / "Chess Studio"
+        installed_exe = opt_dir / "ChessDual"
         installed_exe.chmod(installed_exe.stat().st_mode | 0o111)
 
         # Launcher wrapper in PATH.
         bin_dir = root / "usr" / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
-        launcher = bin_dir / "chess-studio"
+        launcher = bin_dir / "chessdual"
         launcher.write_text(
-            '#!/bin/sh\nexec "/opt/chess-studio/Chess Studio" "$@"\n',
+            '#!/bin/sh\nexec "/opt/chessdual/ChessDual" "$@"\n',
             encoding="utf-8",
         )
         launcher.chmod(0o755)
@@ -90,29 +90,29 @@ def main() -> int:
         # Desktop entry and installed icon.
         applications = root / "usr" / "share" / "applications"
         applications.mkdir(parents=True, exist_ok=True)
-        (applications / "chess-studio.desktop").write_text(
+        (applications / "chessdual.desktop").write_text(
             "[Desktop Entry]\n"
             "Type=Application\n"
-            "Name=Chess Studio\n"
+            "Name=ChessDual\n"
             "Comment=Chess GUI with UCI engines, LLM and built-in engines\n"
-            "Exec=/usr/bin/chess-studio\n"
-            "Icon=chess-studio\n"
+            "Exec=/usr/bin/chessdual\n"
+            "Icon=chessdual\n"
             "Terminal=false\n"
             "Categories=Game;BoardGame;\n"
             "Keywords=chess;stockfish;uci;llm;\n",
             encoding="utf-8",
         )
-        icon_src = ROOT / "chess_studio" / "assets" / "icon.svg"
+        icon_src = ROOT / "chessdual" / "assets" / "icon.svg"
         icon_dst = (
             root / "usr" / "share" / "icons" / "hicolor" / "scalable" / "apps"
-            / "chess-studio.svg"
+            / "chessdual.svg"
         )
         icon_dst.parent.mkdir(parents=True, exist_ok=True)
         if icon_src.is_file():
             shutil.copy2(icon_src, icon_dst)
 
         # Documentation.
-        docs = root / "usr" / "share" / "doc" / "chess-studio"
+        docs = root / "usr" / "share" / "doc" / "chessdual"
         docs.mkdir(parents=True, exist_ok=True)
         for name, target_name in (("README.md", "README.md"), ("LICENSE", "copyright")):
             source = ROOT / name
@@ -123,7 +123,7 @@ def main() -> int:
         control_dir.mkdir(parents=True, exist_ok=True)
         installed_size = directory_size_kb(root)
         (control_dir / "control").write_text(
-            f"Package: chess-studio\n"
+            f"Package: chessdual\n"
             f"Version: {args.version}\n"
             f"Section: games\n"
             f"Priority: optional\n"
@@ -134,9 +134,9 @@ def main() -> int:
             f"libdbus-1-3, libegl1, libgl1, libxkbcommon-x11-0, "
             f"libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, "
             f"libxcb-render-util0, libxcb-shape0, libxcb-xinerama0, libxcb-xkb1\n"
-            f"Homepage: https://github.com/Cmprssntl/Chess-Studio\n"
+            f"Homepage: https://github.com/Cmprssntl/ChessDual\n"
             f"Description: Chess GUI with UCI engines, LLM and built-in engines\n"
-            f" Chess Studio is a PySide6 chess desktop application with a\n"
+            f" ChessDual is a PySide6 chess desktop application with a\n"
             f" Lichess-style board, Stockfish analysis, multiple UCI and LLM\n"
             f" engine profiles and built-in engines.  The Python runtime and\n"
             f" PySide6 libraries are bundled in this package.\n",

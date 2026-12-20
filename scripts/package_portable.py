@@ -27,7 +27,7 @@ def _copy_tree(source: Path, target: Path) -> None:
             shutil.copy2(extra, target / extra.name)
     for name in PORTABLE_MARKERS:
         (target / name).write_text(
-            "Chess Studio portable build. Keep this file to store settings, "
+            "ChessDual portable build. Keep this file to store settings, "
             "games and downloaded engines in this folder.\n",
             encoding="utf-8",
         )
@@ -39,7 +39,7 @@ def main() -> int:
     parser.add_argument("--platform", required=True)
     parser.add_argument(
         "--dist-dir",
-        default=str(ROOT / "dist" / "Chess Studio"),
+        default=str(ROOT / "dist" / "ChessDual"),
         help="PyInstaller onedir output folder (Windows/Linux)",
     )
     parser.add_argument(
@@ -57,14 +57,14 @@ def main() -> int:
 
     output_dir = Path(args.output).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    base_name = f"Chess-Studio-{args.version}-{args.platform}-portable"
+    base_name = f"ChessDual-{args.version}-{args.platform}-portable"
 
     if args.platform == "macos":
-        app_path = Path(args.app_path or (ROOT / "dist" / "Chess Studio.app")).resolve()
+        app_path = Path(args.app_path or (ROOT / "dist" / "ChessDual.app")).resolve()
         if not app_path.is_dir():
             parser.error(f"missing PyInstaller app bundle: {app_path}")
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / "Chess Studio"
+            root = Path(temp) / "ChessDual"
             shutil.copytree(app_path, root / app_path.name, symlinks=True)
             for name in ("README.md", "LICENSE"):
                 extra = ROOT / name
@@ -72,7 +72,7 @@ def main() -> int:
                     shutil.copy2(extra, root / extra.name)
             for name in PORTABLE_MARKERS:
                 (root / name).write_text(
-                    "Chess Studio portable build. Keep this file next to the "
+                    "ChessDual portable build. Keep this file next to the "
                     ".app to store settings, games and downloaded engines in "
                     "this folder.\n",
                     encoding="utf-8",
@@ -81,28 +81,28 @@ def main() -> int:
                 str(output_dir / base_name),
                 "zip",
                 root_dir=temp,
-                base_dir="Chess Studio",
+                base_dir="ChessDual",
             )
     else:
         dist_dir = Path(args.dist_dir).resolve()
         if not dist_dir.is_dir():
             parser.error(f"missing PyInstaller output: {dist_dir}")
         with tempfile.TemporaryDirectory() as temp:
-            target = Path(temp) / "Chess Studio"
+            target = Path(temp) / "ChessDual"
             _copy_tree(dist_dir, target)
             if args.format == "tar.gz":
                 archive = shutil.make_archive(
                     str(output_dir / base_name),
                     "gztar",
                     root_dir=temp,
-                    base_dir="Chess Studio",
+                    base_dir="ChessDual",
                 )
             else:
                 archive = shutil.make_archive(
                     str(output_dir / base_name),
                     "zip",
                     root_dir=temp,
-                    base_dir="Chess Studio",
+                    base_dir="ChessDual",
                 )
 
     print(archive)

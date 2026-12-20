@@ -1,6 +1,6 @@
 """JSON-based i18n layer with BCP 47 language tags.
 
-UI strings live in ``chess_studio/lang/<tag>.json`` where *tag* is a BCP 47
+UI strings live in ``chessdual/lang/<tag>.json`` where *tag* is a BCP 47
 language tag (``zh-Hans``, ``en``, ``es``, ``pt`` …).  Every file is a flat
 ``key -> text`` object; missing keys fall back to the default language
 (Simplified Chinese) and then to the key itself.

@@ -21,4 +21,4 @@ if [ "$NEED_INSTALL" = "1" ]; then
   .venv/bin/pip install --no-deps "chess-widgets>=0.5"
 fi
 
-exec .venv/bin/python -m chess_studio "$@"
+exec .venv/bin/python -m chessdual "$@"

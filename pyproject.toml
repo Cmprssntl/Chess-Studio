@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "chess-studio"
+name = "chessdual"
 version = "0.2.0"
 description = "A PySide6 chess GUI with Stockfish, LLM and built-in engines"
 readme = "README.md"
@@ -19,13 +19,13 @@ dependencies = [
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
-chess-studio = "chess_studio.app:main"
+chessdual = "chessdual.app:main"
 
 [tool.setuptools.packages.find]
-include = ["chess_studio*"]
+include = ["chessdual*"]
 
 [tool.setuptools.package-data]
-chess_studio = ["assets/*.svg", "lang/*.json"]
+chessdual = ["assets/*.svg", "lang/*.json"]
 
 [tool.ruff]
 line-length = 100

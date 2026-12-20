@@ -1,4 +1,4 @@
-; Inno Setup installer for Chess Studio on Windows x64.
+; Inno Setup installer for ChessDual on Windows x64.
 ; Compiled from the repository root with:
 ;   ISCC.exe /DAppVersion=0.2.0 scripts\windows_installer.iss
 
@@ -6,10 +6,10 @@
   #define AppVersion "0.2.0"
 #endif
 
-#define AppName "Chess Studio"
-#define AppExeName "Chess Studio.exe"
-#define AppPublisher "Chess Studio"
-#define AppURL "https://github.com/Cmprssntl/Chess-Studio"
+#define AppName "ChessDual"
+#define AppExeName "ChessDual.exe"
+#define AppPublisher "ChessDual"
+#define AppURL "https://github.com/Cmprssntl/ChessDual"
 
 [Setup]
 AppId={{B7F3E6C2-9D4A-4C1B-8E2F-5A6D7C8B9E10}
@@ -27,7 +27,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 OutputDir=..\release
-OutputBaseFilename=Chess-Studio-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=ChessDual-{#AppVersion}-windows-x64-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -41,7 +41,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\dist\Chess Studio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\ChessDual\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"

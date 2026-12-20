@@ -96,13 +96,13 @@ jobs:
           mkdir -p release
           rm -rf dmg-root
           mkdir -p dmg-root
-          ditto "dist/Chess Studio.app" "dmg-root/Chess Studio.app"
+          ditto "dist/ChessDual.app" "dmg-root/ChessDual.app"
           ln -s /Applications dmg-root/Applications
           hdiutil create \
-            -volname "Chess Studio" \
+            -volname "ChessDual" \
             -srcfolder dmg-root \
             -ov -format UDZO \
-            "release/Chess-Studio-${VERSION}-macos.dmg"
+            "release/ChessDual-${VERSION}-macos.dmg"
 
       - name: Package macOS portable archive
         if: runner.os == 'macOS'
@@ -112,7 +112,7 @@ jobs:
           python scripts/package_portable.py \
             --version "$VERSION" \
             --platform macos \
-            --app-path "dist/Chess Studio.app" \
+            --app-path "dist/ChessDual.app" \
             --output release
 
       - name: Upload build artifact
@@ -140,7 +140,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: Chess Studio ${{ env.RELEASE_TAG }}
+          name: ChessDual ${{ env.RELEASE_TAG }}
           generate_release_notes: true
           files: artifacts/*
           fail_on_unmatched_files: true

@@ -4,7 +4,7 @@ import unittest
 
 import chess
 
-from chess_studio.game.setup import (
+from chessdual.game.setup import (
     TIME_CONTROLS,
     TIME_MODES,
     EngineParams,

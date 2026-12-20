@@ -1374,7 +1374,7 @@ class MainWindow(QMainWindow):
     def save_pgn(self) -> None:
         default = str(
             self._documents_dir()
-            / f"chess-studio-{dt.datetime.now():%Y%m%d-%H%M}.pgn"
+            / f"chessdual-{dt.datetime.now():%Y%m%d-%H%M}.pgn"
         )
         filename, _ = QFileDialog.getSaveFileName(
             self, tr("button.save_pgn"), default, "PGN (*.pgn)"

@@ -4,7 +4,7 @@ import unittest
 
 import chess
 
-from chess_studio.engines.llm import parse_uci_move
+from chessdual.engines.llm import parse_uci_move
 
 
 class ParseUciMoveTest(unittest.TestCase):

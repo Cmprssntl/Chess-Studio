@@ -7,13 +7,13 @@ from pathlib import Path
 
 import chess
 
-from chess_studio.game.annotate import good
-from chess_studio.game.autosave import (
+from chessdual.game.annotate import good
+from chessdual.game.autosave import (
     SavedGame,
     annotation_from_dict,
     annotation_to_dict,
 )
-from chess_studio.game.setup import EngineParams
+from chessdual.game.setup import EngineParams
 
 
 class SavedGameTest(unittest.TestCase):

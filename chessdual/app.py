@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(sys.argv if argv is None else argv)
     app.setApplicationName(__app_name__)
     app.setApplicationDisplayName(__app_name__)
-    app.setOrganizationName("Chess Studio")
+    app.setOrganizationName("ChessDual")
     app.setApplicationVersion(__version__)
 
     icon_path = Path(__file__).resolve().parent / "assets" / "icon.svg"

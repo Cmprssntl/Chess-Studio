@@ -4,8 +4,8 @@ import unittest
 
 import chess
 
-from chess_studio.config import UCIProfile, find_stockfish
-from chess_studio.engines.uci import UCIEngine
+from chessdual.config import UCIProfile, find_stockfish
+from chessdual.engines.uci import UCIEngine
 
 STOCKFISH = find_stockfish()
 

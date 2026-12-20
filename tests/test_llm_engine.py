@@ -7,17 +7,17 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import chess
 
-from chess_studio.config import AppSettings, LLMProfile
-from chess_studio.engines.base import EngineError, EngineResigned
-from chess_studio.engines.llm import (
+from chessdual.config import AppSettings, LLMProfile
+from chessdual.engines.base import EngineError, EngineResigned
+from chessdual.engines.llm import (
     LLMClient,
     LLMCoach,
     LLMEngine,
     is_resign_answer,
     reasoning_params,
 )
-from chess_studio.engines.registry import create_engine
-from chess_studio.i18n import set_language
+from chessdual.engines.registry import create_engine
+from chessdual.i18n import set_language
 
 
 class _Handler(BaseHTTPRequestHandler):

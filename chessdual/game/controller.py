@@ -169,7 +169,7 @@ class GameController(QObject):
             self.engines[color] = engine  # type: ignore[assignment]
 
     def restore_game(self, saved: SavedGame) -> bool:
-        """Restore a game saved by :class:`chess_studio.game.autosave.SavedGame`."""
+        """Restore a game saved by :class:`chessdual.game.autosave.SavedGame`."""
         if saved.board() is None:
             return False
         self.players = {
