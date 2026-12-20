@@ -1502,6 +1502,7 @@ class MainWindow(QMainWindow):
         self.analysis_status.setText(tr("status.analysis_disabled"))
         self._update_clock_display()
         self._update_resign_button()
+        self._refresh_move_table()
 
     def _on_thinking_changed(self, active: bool, text: str) -> None:
         self.thinking_label.setText(text)
@@ -1988,9 +1989,20 @@ class MainWindow(QMainWindow):
 
             target = self._replay_ply if self._replay_active else len(self._tracked)
             self._sync_move_selection(target)
+            if self._game_finished and self._game_over_text:
+                self._draw_game_over_row(rows)
         finally:
             self._syncing_move_table = False
         self._update_replay_controls()
+
+    def _draw_game_over_row(self, row: int) -> None:
+        self.move_table.setRowCount(row + 1)
+        item = QTableWidgetItem(self._game_over_text)
+        item.setTextAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.move_table.setSpan(row, 0, 1, 3)
+        self.move_table.setItem(row, 0, item)
 
     @staticmethod
     def _engine_param_kind(engine_id: str) -> str | None:

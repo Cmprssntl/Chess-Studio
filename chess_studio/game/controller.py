@@ -229,7 +229,7 @@ class GameController(QObject):
             self.clock.stop()
             self.board_view.set_input_enabled(False)
             self.clock_changed.emit()
-            self.game_over.emit(saved.game_over_text)
+            self.game_over.emit(self._localize_game_over_text(saved.game_over_text))
             return True
         if self.board.is_game_over():
             self.clock.stop()
@@ -608,6 +608,68 @@ class GameController(QObject):
         self.thinking_changed.emit(False, "")
         self.game_over.emit(f"{text} · {reason}")
         return True
+
+    @staticmethod
+    def _localize_game_over_text(saved_text: str) -> str:
+        """Re-render saved resignation/forfeit text in the active language.
+
+        Old autosaves stored the already localized string (for example
+        ``黑方胜 · 对手认输``).  When the UI language changes, match that
+        string against every language pack and render the matching template
+        with the current translations.  Unknown text is returned unchanged.
+        """
+        from ..i18n import TRANSLATIONS
+
+        text = (saved_text or "").strip()
+        if not text:
+            return ""
+        for key in (
+            "game_over.resign",
+            "game_over.time_forfeit",
+            "game_over.engine_resigned",
+        ):
+            for table in TRANSLATIONS.values():
+                template = table.get(key, "")
+                if "{" not in template:
+                    continue
+                if key == "game_over.time_forfeit":
+                    # Time forfeit text may be followed by a "· reason" suffix
+                    # in some saves; compare exact and prefix forms.
+                    for winner_key in ("side.white", "side.black"):
+                        rendered = template.format(winner=table.get(winner_key, ""))
+                        if text == rendered or text.startswith(rendered + " · "):
+                            return tr(key, winner=tr(winner_key))
+                    continue
+                if key == "game_over.engine_resigned":
+                    for side_key in ("side.white", "side.black"):
+                        for winner_key in ("side.white", "side.black"):
+                            # The engine name is arbitrary; match the prefix
+                            # and suffix around the ``{name}`` placeholder.
+                            before, _, after = template.partition("{name}")
+                            before = before.format(
+                                side=table.get(side_key, ""),
+                                winner=table.get(winner_key, ""),
+                            )
+                            after = after.format(
+                                side=table.get(side_key, ""),
+                                winner=table.get(winner_key, ""),
+                            )
+                            if text.startswith(before) and text.endswith(after):
+                                middle = text[len(before) : len(text) - len(after)]
+                                name = middle.strip(" ()（）")
+                                return tr(
+                                    key,
+                                    side=tr(side_key),
+                                    winner=tr(winner_key),
+                                    name=name,
+                                )
+                    continue
+                for winner_key in ("side.white", "side.black"):
+                    if text == template.format(winner=table.get(winner_key, "")):
+                        return tr(key, winner=tr(winner_key))
+        # Normal board results (win/draw/checkmate/...) are recomputed from
+        # the position by the main window when they occur.
+        return text
 
     def last_move_san(self) -> str:
         if not self.board.move_stack:
